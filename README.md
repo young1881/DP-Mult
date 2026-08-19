@@ -53,7 +53,7 @@ Two properties hold for all of them and are load-bearing for the threat model:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e .
 pytest -q          # 82 tests, no GPU or dataset needed
 ```
 
