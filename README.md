@@ -54,7 +54,7 @@ Two properties hold for all of them and are load-bearing for the threat model:
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pytest -q          # 80 tests, no GPU or dataset needed
+pytest -q          # 82 tests, no GPU or dataset needed
 ```
 
 Datasets download themselves from their official sources on first use:
