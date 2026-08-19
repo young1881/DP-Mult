@@ -1,9 +1,12 @@
 """The four release mechanisms compared in the paper.
 
-    no_noise      identity; the clean baseline (same projection, no noise)
-    add_gauss     y = clip(x) + sigma * N(0, I)      additive, per-record draw
-    static_mult   y = x @ W,  W = I + mask * C       multiplicative, W fixed
-    dp_mult       y = x @ W,  W = I + mask * V       multiplicative, V trained
+All four mechanisms first project each input row onto the L₂ sphere of radius s
+(paper eq.~1); the `x` in the formulas below is the projected row.
+
+    no_noise      identity; the clean baseline (no noise added)
+    add_gauss     y = x + sigma * N(0, I)      additive, per-record draw
+    static_mult   y = x @ W,  W = I + mask * C  multiplicative, W fixed
+    dp_mult       y = x @ W,  W = I + mask * V  multiplicative, V trained
 
 Two invariants hold throughout and are load-bearing for the threat model:
 

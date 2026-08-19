@@ -28,12 +28,14 @@ tests/                unit tests (pytest)
 ## Mechanism names
 
 The code uses the paper's names throughout. If you are comparing against an
-earlier draft, this is the mapping:
+earlier draft, this is the mapping. **All four mechanisms first project each
+input row onto the L₂ sphere of radius s (paper eq.~1); the `x` in the formulas
+below is the projected row.**
 
 | Paper | CLI `--method` | Release |
 |---|---|---|
-| clean baseline | `no_noise` | `y = x` (same projection, no noise) |
-| Add-Gauss | `add_gauss` | `y = clip(x) + sigma * N(0, I)`, redrawn per forward pass |
+| clean baseline | `no_noise` | `y = x` (no noise added) |
+| Add-Gauss | `add_gauss` | `y = x + sigma * N(0, I)`, redrawn per forward pass |
 | DP-Mult_0 | `static_mult` | `y = x W`, `W = I + mask * C` drawn once, never trained |
 | DP-Mult (ours) | `dp_mult` | `y = x W`, the entries of `W` trained by the enclave |
 
@@ -67,13 +69,13 @@ dataset loading at run time rather than at install time.
 
 ## Reproducing the paper
 
-| Script | Produces | Grid | Cost |
-|---|---|---|---|
-| `scripts/reproduce_vision_resnet18.sh` | vision figure (top row) + table block | 3 datasets x 4 methods x 8 eps x {10%, 100%} = 123 runs, 150 epochs | ~10 GPU-days |
-| `scripts/reproduce_vision_vit_b16.sh` | vision figure (bottom row) + table block | same grid, 20 epochs | ~5 GPU-days |
-| `scripts/reproduce_nlp_sst2.sh` | language figure + table | 4 methods x 7 eps x {0.1%, 1%, 10%} = 50 runs, 6 epochs | ~2.5 GPU-days |
-| `plotting/plot_main_results.py` | both figures from `results_paper/` | no training | seconds |
-| `plotting/plot_noise_examples.py` | qualitative release figure | no training | minutes |
+| Script | Produces | Grid |
+|---|---|---|
+| `scripts/reproduce_vision_resnet18.sh` | vision figure (top row) + table block | 3 datasets x 4 methods x 8 eps x {10%, 100%} = 123 runs, 150 epochs |
+| `scripts/reproduce_vision_vit_b16.sh` | vision figure (bottom row) + table block | same grid, 20 epochs |
+| `scripts/reproduce_nlp_sst2.sh` | language figure + table | 4 methods x 7 eps x {0.1%, 1%, 10%} = 50 runs, 6 epochs |
+| `plotting/plot_main_results.py` | both figures from `results_paper/` | no training |
+| `plotting/plot_noise_examples.py` | qualitative release figure | no training |
 
 Each sweep appends finished cells to
 `results/<experiment>/progress.jsonl` and rewrites
@@ -131,42 +133,32 @@ run directory; these files are that table reduced to the reported quantities.
 
 ## Faithfulness notes
 
-- **Accounting is single-shot for every mechanism.** The multiplicative
-  mechanisms draw `W` once and reuse it, so a per-step composition accountant
-  would not describe them; applying one to the additive baseline alone would
-  make the comparison unequal. Budgets are therefore stated for one release at
-  worst-case sensitivity `Delta_2 = 2s`, which is why they are numerically
-  large -- see the discussion of the metric-DP convention in the paper.
-- **Sparse masks are calibrated up by `1/sqrt(rho)`.** A mask zeroes a
-  `(1 - rho)` fraction of the entries of `C`, which lowers the per-column noise
-  variance by that factor while leaving the signal untouched. Without the
-  correction a sparse mask would be under-noised by `sqrt(rho)`; with it, every
-  density meets the same target. `tests/test_privacy.py` checks this.
-- **Reported accuracy is the maximum over the epoch curve**, with no validation
-  split held out. Across the paper's 296 runs this exceeds final-epoch accuracy
-  by 0.22 pp on average (at most 3.1) and leaves the best mechanism unchanged in
-  53 of the 55 dataset-budget cells.
-- **Hyperparameters are tuned once per mechanism, not per cell.** In the
-  language task `dp_mult` uses a lower encoder rate (5e-6 against 2e-5) because
-  its `W` is itself being optimized. The reported accuracies are therefore lower
-  bounds.
-- **All runs are single-seed** (seed 0), which for the multiplicative mechanisms
-  also fixes the mask pattern and the one draw of `W_0`. Low-budget margins and
-  the ordering of variants at loose budgets should be read as indicative.
-- **`no_noise` is not clipped.** Clipping with no noise still distorts the
-  geometry and would understate the clean reference the other rows are measured
-  against.
-- **Every run writes** `config.json` (the fully resolved configuration),
-  `epoch_metrics.csv`, `final_metrics.json`, and `diagnostics.json`. The last
-  contains the per-coordinate noise statistics and, for `dp_mult`, a normality
-  test on the trained `C = W - I` together with the epsilon its observed
-  standard deviation actually satisfies. That drift is reported, never used to
-  relax the calibrated noise.
-- **The `eps = 15000` multiplicative cells in `nlp_sst2.csv` are derived**: they
-  are the best accuracy within the first 6 epochs of runs whose learning-rate
-  schedule was laid out over 12, so that every reported language number uses one
-  6-epoch convention. A rerun with the native 6-epoch schedule may deviate a
-  little more at that budget than elsewhere.
+- **Single-shot accounting.** All budgets are stated for one release at
+  worst-case sensitivity `Δ₂ = 2s`; see the paper's metric-DP discussion for
+  why the ε values look numerically large.
+- **Sparse masks are calibrated by `1/√ρ`.** A `(1-ρ)`-sparse `C` lowers
+  per-column noise variance by `ρ`. The `1/√ρ` correction keeps every density
+  on the same ε target; `tests/test_privacy.py` checks it.
+- **Best-of-epoch accuracy.** The reported number is the maximum over the
+  epoch curve, not final-epoch. Across 296 runs it averages 0.22 pp above
+  final-epoch (max 3.1) and changes the winning mechanism in 2 of 55 cells.
+- **One hyperparameter set per mechanism.** `dp_mult` uses a lower encoder
+  rate (5e-6 vs 2e-5) in the language task because its `W` is also being
+  optimized.
+- **Single seed (0).** This also fixes the mask pattern and the one draw of
+  `W₀` for the multiplicative mechanisms; treat low-budget margins and
+  loose-budget orderings as indicative.
+- **`no_noise` is not projected.** Doing so would distort the geometry and
+  bias the clean reference the other rows are measured against.
+- **Per-run artifacts.** Every cell writes `config.json`, `epoch_metrics.csv`,
+  `final_metrics.json`, and `diagnostics.json`. The last carries the per-coord
+  noise statistics and, for `dp_mult`, a normality test on the trained
+  `C = W - I` together with the ε its observed std would have implied. That
+  drift is reported, never used to relax the calibrated noise.
+- **The `ε = 15000` multiplicative NLP cells are derived.** They are the
+  best accuracy in the first 6 epochs of runs whose schedule was laid out
+  over 12, so every language number uses one 6-epoch convention. A native
+  6-epoch rerun may deviate more at that budget than elsewhere.
 
 Numbers will not match to the last decimal: CUDA reductions are not
 deterministic across hardware, and with a single seed per cell we observe
