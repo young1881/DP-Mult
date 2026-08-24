@@ -44,7 +44,7 @@ FS_ANNOT = 6.5
 
 # --- Display names, matching the paper's macros (\addg, \sysfix, \sys) -----
 ADD = "Add-Gauss"
-STATIC = r"DP-Mult$_{0}$"
+STATIC = r"DP-Mult$^{*}$"
 OURS = "DP-Mult"
 
 # Colour scheme after a published four-colour palette (Cheong et al., Cell 2023:
@@ -63,7 +63,9 @@ C_STATIC_DARK = "#982C2C"
 C_OURS_LIGHT = "#55B7E6"
 C_OURS_MID = "#2681B6"
 C_OURS_DARK = "#193E8F"
-C_CLEAN = "#9a9a9a"
+C_CLEAN = "#000000"      # the no-noise ceiling: a thin black dash-dot rule, distinct from the grey Add-Gauss baseline
+CLEAN_STYLE = dict(color=C_CLEAN, linestyle=(0, (6, 2, 1, 2)), linewidth=0.9)
+CLEAN_LABEL = "No noise"
 
 # (label, method, sparsity, colour, linestyle, marker, filled, linewidth, zorder)
 # kappa = 100% is the densest vision setting, so it takes the darkest hue and
@@ -100,10 +102,6 @@ CV_BACKBONES = [
     ("vision_resnet18.csv", "resnet18", "ResNet-18"),
     ("vision_vit_b16.csv", "vit_b16", "ViT-B/16"),
 ]
-
-# Larger class share of the SST-2 validation split (444 of 872 sentences): the
-# accuracy a mechanism revealing nothing would reach, i.e. the panel's floor.
-SST2_MAJORITY_CLASS_ACC = 100.0 * 444 / 872
 
 
 def configure_style(use_tex: bool) -> None:
@@ -248,12 +246,7 @@ def plot_vision(results_dir: Path, out_path: Path) -> None:
 
             clean = clean_baseline(rows, dataset, model)
             if clean is not None:
-                ax.axhline(clean, color=C_CLEAN, linestyle=(0, (1, 2)), linewidth=0.8, zorder=1)
-                ax.annotate(
-                    "clean", xy=(0.03, clean), xycoords=("axes fraction", "data"),
-                    xytext=(0, 2), textcoords="offset points",
-                    fontsize=FS_ANNOT, style="italic", color="#6a6a6a", va="bottom",
-                )
+                ax.axhline(clean, zorder=1, **CLEAN_STYLE)
 
             for label, method, sp, color, ls, mk, filled, lw, zo in VISION_SERIES:
                 _draw(
@@ -269,8 +262,8 @@ def plot_vision(results_dir: Path, out_path: Path) -> None:
                 ax.set_ylabel(f"{backbone_label}\nTest accuracy (\\%)")
 
     handles, labels = axes[0][0].get_legend_handles_labels()
-    handles.append(Line2D([], [], color=C_CLEAN, linestyle=(0, (1, 2)), linewidth=0.8))
-    labels.append("Clean baseline")
+    handles.append(Line2D([], [], **CLEAN_STYLE))
+    labels.append(CLEAN_LABEL)
     # Three columns, two rows: a single row of six entries is wider than the
     # figure and would make the saved bounding box exceed the width the paper
     # renders it at, undoing the point-size matching above.
@@ -294,10 +287,8 @@ def plot_language(results_dir: Path, out_path: Path) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(LANGUAGE_WIDTH, 2.45), sharey=True)
 
     for ax, (method, name, palette) in zip(axes, LANGUAGE_FAMILIES):
-        ax.axhline(SST2_MAJORITY_CLASS_ACC, color="#b0b0b0", linestyle=(0, (3, 1.5)),
-                   linewidth=0.7, zorder=1)
         if clean is not None:
-            ax.axhline(clean, color=C_CLEAN, linestyle=(0, (1, 2)), linewidth=0.8, zorder=1)
+            ax.axhline(clean, zorder=1, **CLEAN_STYLE)
 
         _draw(
             ax, epsilons, add_series, color=C_ADD, linestyle=(0, (6, 2)),
@@ -314,27 +305,20 @@ def plot_language(results_dir: Path, out_path: Path) -> None:
         _finish_axes(ax, LANGUAGE_TICKS, show_xlabel=True)
         ax.set_title(name, pad=3)
 
-    for ax, text, value in ((axes[0], "clean", clean),
-                            (axes[0], "majority", SST2_MAJORITY_CLASS_ACC)):
-        if value is None:
-            continue
-        ax.annotate(
-            text, xy=(0.97, value), xycoords=("axes fraction", "data"),
-            xytext=(0, 2), textcoords="offset points", ha="right", va="bottom",
-            fontsize=FS_ANNOT, style="italic", color="#6a6a6a",
-        )
-
     axes[0].set_ylabel("Test accuracy (\\%)")
 
     # Shared bottom legend, matching the vision figure: Add-Gauss is drawn in
-    # both panels but appears once, and the clean / majority rules stay as
-    # in-axes annotations rather than consuming legend slots.
+    # both panels but appears once, and the no-noise rule is named here rather
+    # than annotated inside the axes.
     handles, labels = [], []
     for ax in axes:
         for h, l in zip(*ax.get_legend_handles_labels()):
             if l not in labels:
                 handles.append(h)
                 labels.append(l)
+    if clean is not None:
+        handles.append(Line2D([], [], **CLEAN_STYLE))
+        labels.append(CLEAN_LABEL)
     fig.legend(
         handles, labels, loc="lower center", ncol=4,
         bbox_to_anchor=(0.5, -0.015), labelspacing=0.3,
