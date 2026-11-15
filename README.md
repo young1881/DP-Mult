@@ -165,6 +165,88 @@ deterministic across hardware, and with a single seed per cell we observe
 0.5-2 pp of run-to-run movement. The orderings the paper's claims rest on are
 stable under that movement.
 
+## Supplementary experiment tools
+
+These tools are separate from the original reproduction commands and do not
+change their training behavior. Runtime artifacts go under the ignored
+`results/` directory; SSH credentials and machine-specific sync helpers are
+not part of this repository.
+
+### Six-budget, three-seed vision batch (Linux)
+
+```bash
+python scripts/vision_multiseed.py --check-grid
+python scripts/vision_multiseed.py
+```
+
+The finite batch runs CIFAR-10 / ResNet-18 for 150 epochs at epsilon labels
+100, 500, 1000, 2000, 3000, and 5000. Add-Gauss, static multiplicative, and
+adaptive multiplicative methods use seeds 0, 1, and 2; each seed also has one
+projected clean baseline. This makes 57 runs, with multiplicative density 1.0.
+The principal metric is final-epoch accuracy. Best-test accuracy is retained
+as a descriptive metric, not as an independently selected test result.
+
+Defaults are `data/` and `results/vision_multiseed/` relative to the repository.
+Set `DPMULT_DATA_DIR`, `DPMULT_BATCH_DIR`, or `DPMULT_SOURCE_DIR` to override
+those locations. Run with the intended Python environment; the script does
+not install packages. Preserve an environment snapshot with the results.
+
+`status.json` and `current.json` expose batch and epoch progress.
+`summary.csv` contains completed runs and `aggregate.csv` contains their
+means and sample standard deviations, with the number of completed seeds
+explicitly recorded. Each finished run refreshes a checksum-addressed ZIP
+under `downloads/`; model checkpoints are excluded from this small archive.
+Models are saved in each run directory every 25 epochs and at the final epoch.
+The original best-epoch checkpoint is retained separately.
+
+Restarting skips successful cells. Failed or interrupted cells restart at
+epoch 1, with two attempts per invocation; this is not exact mid-epoch resume.
+Each attempt has a one-hour limit, the batch has a 48-hour limit, and it stops
+before starting a new cell when less than 4 GiB of disk space remains. The
+controller uses a Linux file lock to prevent duplicate batch launches.
+Prewarming the calibration cache is recommended for matched initialization;
+initial classifier and transformation hashes are recorded for auditing.
+
+### CPU-only NLP asset preparation
+
+Use a separate environment for this preparation stack if retaining the
+original artifact's pinned dependencies:
+
+```bash
+pip install numpy==1.26.4 scipy==1.11.4 transformers==4.40.2 datasets==3.6.0 pyarrow==19.0.1 huggingface_hub==0.30.2 fsspec==2025.3.0
+python scripts/prepare_nlp.py --output-dir ./results/nlp_preparation
+```
+
+The environment also needs a working PyTorch installation. The script hides
+CUDA from its own process, downloads SST-2, AG News, and IMDb, and prepares
+BERT-base, DistilBERT, and RoBERTa-base weights and tokenizers. It pins each
+download to a repository revision, saves dataset label statistics, creates
+stratified training/validation indices, verifies model loading on CPU, and
+records SHA256 hashes and sampled token-length/truncation statistics.
+Its state is recorded in `prep_status.json`; failed assets are reported
+explicitly. No classification training is started.
+
+SST-2's public test labels are unavailable: its official validation set is the
+proposed held-out evaluation set, with model-selection data drawn separately
+from the training split. AG News and IMDb retain their official test sets.
+IMDb's unlabelled split is not used for supervised evaluation.
+
+`dpmult.language.experimental_textcnn.ReleasedTextCNN` is an optional
+convolutional head that accepts released `(batch, length, hidden_size)`
+representations and a padding mask. Its CPU smoke check is:
+
+```bash
+python -m dpmult.language.experimental_textcnn
+```
+
+The TextCNN head and the additional datasets/Transformer families are **not
+registered in the original training CLI**. Their frozen-embedding/release
+boundaries still need explicit adapters and validation before formal sweeps.
+DistilBERT reduces encoder depth but retains a 768-dimensional hidden state,
+so it does not by itself shrink the flattened multiplicative matrix. Increasing
+sequence length from 64 to 256 increases that matrix's number of positions
+by 16 times; measure memory before scheduling long-text experiments.
+
 ## License
 
 MIT, see `LICENSE`.
