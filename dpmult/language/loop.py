@@ -243,7 +243,7 @@ def resolve_radius_cached(
     def compute() -> float:
         return compute_avg_frobenius_norm(embedding_layer, train_loader, device)
 
-    value = cache.get_or_compute("radius", descriptor, compute)
+    value, _ = cache.get_or_compute("radius", descriptor, compute)
     return "avg_norm", float(value)
 
 
