@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from dpmult.cache import DiskCache
 from dpmult.language import loop
@@ -21,3 +22,12 @@ def test_language_radius_cache_returns_numeric_radius(tmp_path, monkeypatch, ena
         assert mode == 'avg_norm'
         assert radius == pytest.approx(100.7)
     assert len(calls) == (1 if enabled else 2)
+
+
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason='CUDA unavailable'))])
+def test_language_percentiles_on_input_device(device):
+    values = torch.tensor([1., 2., 3., 4.], device=device)
+    stats = loop._percentile_stats(values)
+    assert stats['p50'] == pytest.approx(2.5)
+    assert stats['p95'] == pytest.approx(3.85)

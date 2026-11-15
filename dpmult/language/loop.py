@@ -513,7 +513,7 @@ def _percentile_stats(t: torch.Tensor) -> dict[str, float]:
     if t.numel() == 0:
         return {}
     flat = t.detach().reshape(-1).to(dtype=torch.float32)
-    quantiles = torch.tensor([0.5, 0.95], dtype=torch.float32)
+    quantiles = torch.tensor([0.5, 0.95], dtype=flat.dtype, device=flat.device)
     p50, p95 = torch.quantile(flat, quantiles).tolist()
     return {
         "p50": float(p50),
