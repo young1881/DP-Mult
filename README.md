@@ -167,6 +167,11 @@ stable under that movement.
 
 ## Supplementary experiment tools
 
+For the 198-configuration offline NLP suite and evaluation protocol, see
+[the full NLP batch guide](docs/nlp_full_batch.md). Inspect its grid with
+`python scripts/nlp_batch.py --check-grid`; run its interface validation before
+starting a long batch.
+
 These tools are separate from the original reproduction commands and do not
 change their training behavior. Runtime artifacts go under the ignored
 `results/` directory; SSH credentials and machine-specific sync helpers are
