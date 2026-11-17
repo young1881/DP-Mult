@@ -34,6 +34,14 @@ def read(path,default=None):
     try:return json.loads(Path(path).read_text(encoding='utf-8'))
     except (FileNotFoundError,json.JSONDecodeError):return default
 
+def diagnostic_sample_indices(size, device):
+    """Evenly sample using integers: FP32 rounds large endpoints out of bounds."""
+    import torch
+    count=min(4096,size)
+    if count<=1:return torch.arange(count,device=device,dtype=torch.long)
+    return torch.arange(count,device=device,dtype=torch.long)*(size-1)//(count-1)
+
+
 def grid():
     out=[]
     def add(stage,dataset,family,eps,methods=METHODS,densities=(0.001,),lr=None,length=64,clean=True):
@@ -144,7 +152,7 @@ def worker(cell,smoke=False,probe=False):
     values=getattr(obf,'_delta_values',None)
     sample_indices=sample_initial=None
     if values is not None and values.numel():
-        sample_indices=torch.linspace(0,values.numel()-1,min(4096,values.numel()),device='cuda').long()
+        sample_indices=diagnostic_sample_indices(values.numel(),'cuda')
         sample_initial=values.detach()[sample_indices].clone()
     checkpoint=ROOT/'active'/'checkpoint.pt';checkpoint.parent.mkdir(exist_ok=True)
     if checkpoint.exists() and not (smoke or probe):
