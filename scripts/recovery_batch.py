@@ -37,7 +37,7 @@ def worker(args,cell,pilot=False):
     import torch
     from torchvision.datasets import CIFAR10
     from dpmult.attacks.recovery import (paired_inverse,ridge_map,gaussian_transport,
-        blind_distribution_map,reconstruction_metrics,image_metrics)
+        blind_distribution_map,reconstruction_metrics,image_metrics,y_only_whitening)
     from dpmult.obfuscators import max_norm_clip_rows
     from dpmult.vision.loop import normalization_tensors
     from dpmult.vision.models import build_model
@@ -131,6 +131,11 @@ def worker(args,cell,pilot=False):
             evaluate(f'paired_forward_w_k{k}',((yt.double()-fc)@torch.linalg.pinv(fw,rtol=1e-5)).float(),
                 'known_pairs',k=k,info={'relative_alpha':1e-3,'pinv_rtol':1e-5},what=fw.float())
     for n in ([512] if pilot else [512,2048,8192,16384]):
+        b,c,wcandidate=y_only_whitening(observed[:n],radius)
+        evaluate(f'y_only_whitening_n{n}',yt@b+c,'y_only_with_explicit_isotropy_hypothesis',n=n,
+                 info={'assumed_x_mean':0,'assumed_x_norm_scale':'public projection radius',
+                       'covariance_shrinkage':.1,'unidentified_rotation':True},
+                 what=wcandidate if w is not None else None)
         b,c=gaussian_transport(observed[:n],public)
         evaluate(f'unpaired_ot_n{n}',yt@b+c,'y_plus_independent_public_prior',n=n,
                  what=torch.linalg.pinv(b,rtol=1e-5) if w is not None else None)

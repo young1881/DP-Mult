@@ -1,7 +1,7 @@
 import pytest
 import torch
 from dpmult.attacks.recovery import (ridge_map,paired_inverse,gaussian_transport,
-    reconstruction_metrics,image_metrics,blind_distribution_map)
+    reconstruction_metrics,image_metrics,blind_distribution_map,y_only_whitening)
 
 
 @pytest.mark.parametrize('n',[7,30])
@@ -55,3 +55,10 @@ def test_y_alone_has_change_of_basis_ambiguity():
     w=torch.randn(6,6,dtype=torch.float64)
     a=torch.randn(6,6,dtype=torch.float64)+3*torch.eye(6)
     assert torch.allclose(x@w,(x@a)@torch.linalg.solve(a,w),atol=1e-10)
+
+
+def test_y_only_factor_uses_no_private_inputs_and_is_invertible():
+    y=torch.randn(40,12,dtype=torch.float64)
+    b,c,w=y_only_whitening(y,3.)
+    assert torch.allclose(b@w,torch.eye(12,dtype=torch.float64),atol=1e-8)
+    assert torch.allclose((y@b+c).mean(0),torch.zeros(12,dtype=torch.float64),atol=1e-8)

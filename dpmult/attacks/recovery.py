@@ -55,6 +55,21 @@ def gaussian_transport(y, public):
     return b,xm-ym@b
 
 
+def y_only_whitening(y, radius):
+    """Y-only candidate under an explicit zero-mean isotropic-X hypothesis.
+
+    Uses the public projection radius as a scale guess, not a private X norm.
+    Even with that hypothesis, the unknown rotation cannot be identified.
+    """
+    mean=y.mean(0);centered=y-mean
+    cov=centered.T@centered/max(1,len(y)-1)
+    # Fixed shrinkage handles n<d; no X is consulted to choose the shrinkage.
+    cov=.9*cov+.1*torch.eye(y.shape[1],device=y.device,dtype=y.dtype)*cov.diagonal().mean()
+    scale=radius/(y.shape[1]**.5)
+    b=spd_power(cov,-.5)*scale
+    return b,-mean@b,spd_power(cov,.5)/scale
+
+
 def sliced_distance(a, b, directions):
     return ((a@directions).sort(0).values-(b@directions).sort(0).values).square().mean()
 
