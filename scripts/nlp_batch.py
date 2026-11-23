@@ -83,7 +83,7 @@ def cache_data(cell,tokenizer):
     file.parent.mkdir(exist_ok=True,parents=True);torch.save(result,str(file)+'.tmp');os.replace(str(file)+'.tmp',file)
     return result
 
-def worker(cell,smoke=False,probe=False):
+def worker(cell,smoke=False,probe=False,*,external_release=None):
     worker_started=time.time()
     os.environ['HF_HUB_OFFLINE']='1';os.environ['HF_DATASETS_OFFLINE']='1'
     os.environ['TOKENIZERS_PARALLELISM']='false'
@@ -138,8 +138,10 @@ def worker(cell,smoke=False,probe=False):
             sigma=dpmult_isotropic_sigma(cell['epsilon'],1e-5,2*radius,radius,rho)
             if method=='dp_mult':obf=EvaluationCachedFlatDPMult(cell['length'],768,sigma,rho)
             else:obf=build_flat_obfuscator(method,cell['length'],768,sigma,rho)
+        elif external_release is not None:
+            obf = external_release(cell['length']*768, sigma, radius)
         else:obf=build_obfuscator(method,cell['length']*768,sigma,0.,clip_norm_c=radius)
-    model.obfuscator=obf.to('cuda');model.radius=radius;model.project_input=method!='no_noise'
+    model.obfuscator=obf.to('cuda');model.radius=radius;model.project_input=method!='no_noise' and external_release is None
     random.seed(seed+200000);np.random.seed(seed+200000);torch.manual_seed(seed+200000);torch.cuda.manual_seed_all(seed+300000)
     main=[p for name,p in model.named_parameters() if p.requires_grad and not name.startswith('obfuscator.')]
     groups=[dict(params=main,lr=cell['lr'],weight_decay=.01)]
