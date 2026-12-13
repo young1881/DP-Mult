@@ -1,10 +1,28 @@
-# DP-Mult: input-level differential privacy for outsourced training
+# DP-Mult: Differentially Private Outsourced Neural Network Training via Multiplicative Perturbation
 
-Code and per-cell results for the paper's experiments. A trusted enclave holds
-the raw input, releases a perturbed version of it, and an untrusted GPU trains
-on that release alone. The paper compares four release mechanisms at equal
-privacy; this repository contains all four, the calibration, the sweeps, and the
-numbers behind every table and figure.
+Use **`--method DP-Mult`** to reproduce the main method. The release layer
+multiplies each preprocessed record by the same secret matrix throughout
+training and evaluation. The GPU trains the network on the released inputs.
+The experiments simulate this boundary in software.
+
+## Method names
+
+| Paper and CLI | Stored method key | Operation |
+|---|---|---|
+| `DP-Mult` | `static_mult` | Draw W once and reuse it across records and epochs. |
+| `Add-Gauss` | `add_gauss` | Draw fresh additive Gaussian noise per forward pass. |
+| `no_noise` | `no_noise` | Clean control without noise. |
+| `DP-Mult-Adapt` | `dp_mult` | Exploratory variant that learns W under a fixed mask. |
+
+**Migration.** Older versions interpreted the hyphenated name `DP-Mult`
+as the adaptive variant. For those runs, use `DP-Mult-Adapt` now.
+The underscore keys still work in both `train.py` and `sweep.py`.
+Existing CSV files, run directories and checkpoints retain their original keys.
+In particular, `dp_mult` and `DP-Mult` select different methods.
+
+The scripts accept the raw budget ε. The paper reports εχ = ε / (2s),
+where s is the radius recorded for that run. For example, ε = 1000 and
+s ≈ 63.08 give εχ ≈ 7.93. This conversion changes only the reporting units.
 
 ## What is here
 
@@ -19,42 +37,18 @@ dpmult/               the package
   language/           SST-2 + BERT split at the embedding layer
 train.py              one run
 sweep.py              a grid, resumable per cell
-scripts/              the exact commands that produced the paper's numbers
+scripts/              sweep and evaluation entry points
 plotting/             figure generators
-results_paper/        per-cell results behind the tables and figures
+results_paper/        original single-seed sweep results
 tests/                unit tests (pytest)
 ```
-
-## Mechanism names
-
-The code uses the paper's names throughout. If you are comparing against an
-earlier draft, this is the mapping. **All four mechanisms first project each
-input row onto the L₂ sphere of radius s (paper eq.~1); the `x` in the formulas
-below is the projected row.**
-
-| Paper | CLI `--method` | Release |
-|---|---|---|
-| clean baseline | `no_noise` | `y = x` (no noise added) |
-| Add-Gauss | `add_gauss` | `y = x + sigma * N(0, I)`, redrawn per forward pass |
-| DP-Mult_0 | `static_mult` | `y = x W`, `W = I + mask * C` drawn once, never trained |
-| DP-Mult (ours) | `dp_mult` | `y = x W`, the entries of `W` trained by the enclave |
-
-Two properties hold for all of them and are load-bearing for the threat model:
-
-- **Perturbation is applied at evaluation time as well as at training time.**
-  The untrusted side never receives a cleaner object at inference than it saw
-  during training. This is input privacy at inference, not only training-data
-  privacy.
-- **The multiplicative mechanisms have no train/eval branch.** `W` is drawn once
-  and applied identically in both modes; `dp_mult` trains the values of `W`
-  under a fixed mask, so the sparsity pattern never changes.
 
 ## Setup
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e .
-pytest -q          # 82 tests, no GPU or dataset needed
+pytest -q
 ```
 
 Datasets download themselves from their official sources on first use:
@@ -71,9 +65,9 @@ dataset loading at run time rather than at install time.
 
 | Script | Produces | Grid |
 |---|---|---|
-| `scripts/reproduce_vision_resnet18.sh` | vision figure (top row) + table block | 3 datasets x 4 methods x 8 eps x {10%, 100%} = 123 runs, 150 epochs |
+| `scripts/reproduce_vision_resnet18.sh` | vision figure (top row) + table block | 3 datasets, 8 budgets, 2 matrix densities, 123 runs, 150 epochs |
 | `scripts/reproduce_vision_vit_b16.sh` | vision figure (bottom row) + table block | same grid, 20 epochs |
-| `scripts/reproduce_nlp_sst2.sh` | language figure + table | 4 methods x 7 eps x {0.1%, 1%, 10%} = 50 runs, 6 epochs |
+| `scripts/reproduce_nlp_sst2.sh` | language figure + table | 7 budgets, 3 matrix densities, 50 runs, 6 epochs |
 | `plotting/plot_main_results.py` | both figures from `results_paper/` | no training |
 | `plotting/plot_noise_examples.py` | qualitative release figure | no training |
 
@@ -91,18 +85,21 @@ bash scripts/reproduce_vision_resnet18.sh --no-resume  # ignore progress.jsonl
 A single cell, without the sweep machinery:
 
 ```bash
-python train.py --dataset cifar10 --model resnet18 --method dp_mult \
-    --epsilon 1000 --delta 1e-5 --sparsity 1.0 --epochs 150
+python train.py --dataset cifar10 --model resnet18 --method DP-Mult \
+    --epsilon 1000 --delta 1e-5 --sparsity 1.0 --epochs 150 --project-input --download
 
-python train.py --dataset sst2 --model bert_base --method dp_mult \
+python train.py --dataset sst2 --model bert_base --method DP-Mult \
     --epsilon 10000 --delta 1e-5 --sparsity 0.001 --epochs 6 \
-    --max-seq-length 64 --lr-backbone 5e-6
+    --max-seq-length 64 --lr-backbone 2e-5 --project-input
 ```
 
 `--task` is inferred from `--dataset`. Options belonging to the other task are
 rejected rather than ignored, so a typo cannot quietly change the run.
 
-## Regenerating the figures
+## Plotting the original sweeps
+
+These supplementary plots use raw ε and show both multiplicative variants.
+The main paper focuses on DP-Mult and uses εχ.
 
 ```bash
 python plotting/plot_main_results.py --out-dir ./figures
@@ -131,39 +128,20 @@ Accuracies are percentages. `radius_value` is the resolved projection radius s;
 wider `summary.csv` that additionally carries the diagnostics columns and the
 run directory; these files are that table reduced to the reported quantities.
 
-## Faithfulness notes
+## Interpreting the results
 
-- **Single-shot accounting.** All budgets are stated for one release at
-  worst-case sensitivity `Δ₂ = 2s`; see the paper's metric-DP discussion for
-  why the ε values look numerically large.
-- **Sparse masks are calibrated by `1/√ρ`.** A `(1-ρ)`-sparse `C` lowers
-  per-column noise variance by `ρ`. The `1/√ρ` correction keeps every density
-  on the same ε target; `tests/test_privacy.py` checks it.
-- **Best-of-epoch accuracy.** The reported number is the maximum over the
-  epoch curve, not final-epoch. Across 296 runs it averages 0.22 pp above
-  final-epoch (max 3.1) and changes the winning mechanism in 2 of 55 cells.
-- **One hyperparameter set per mechanism.** `dp_mult` uses a lower encoder
-  rate (5e-6 vs 2e-5) in the language task because its `W` is also being
-  optimized.
-- **Single seed (0).** This also fixes the mask pattern and the one draw of
-  `W₀` for the multiplicative mechanisms; treat low-budget margins and
-  loose-budget orderings as indicative.
-- **`no_noise` is not projected.** Doing so would distort the geometry and
-  bias the clean reference the other rows are measured against.
-- **Per-run artifacts.** Every cell writes `config.json`, `epoch_metrics.csv`,
-  `final_metrics.json`, and `diagnostics.json`. The last carries the per-coord
-  noise statistics and, for `dp_mult`, a normality test on the trained
-  `C = W - I` together with the ε its observed std would have implied. That
-  drift is reported, never used to relax the calibrated noise.
-- **The `ε = 15000` multiplicative NLP cells are derived.** They are the
-  best accuracy in the first 6 epochs of runs whose schedule was laid out
-  over 12, so every language number uses one 6-epoch convention. A native
-  6-epoch rerun may deviate more at that budget than elsewhere.
-
-Numbers will not match to the last decimal: CUDA reductions are not
-deterministic across hardware, and with a single seed per cell we observe
-0.5-2 pp of run-to-run movement. The orderings the paper's claims rest on are
-stable under that movement.
+- The original 296 cells use seed 0 and report peak accuracy. The paired
+  studies below compare final accuracy by seed. The original SST-2 runs at
+  ε = 15000 used the first six epochs of a twelve-epoch schedule for the
+  multiplicative variants. A native six-epoch run may differ.
+- The original vision scripts project rows to radius s. Check each run's
+  preprocessing configuration before comparing against clipped inputs.
+- For a mask density ρ, the noise scale includes a factor of 1/√ρ.
+  The paper's single-release analysis specifies the residual and covariance
+  assumptions. New crops and fresh noise can create additional observations.
+- Training outputs include configuration, epoch metrics and diagnostics.
+  Matrix statistics describe the observed noise and do not certify privacy
+  across successive releases.
 
 ## Supplementary experiment tools
 

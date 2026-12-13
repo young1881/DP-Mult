@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.."
 python sweep.py \
   --datasets cifar10 cifar100 eurosat \
   --models resnet18 \
-  --methods no_noise add_gauss static_mult dp_mult \
+  --methods no_noise Add-Gauss DP-Mult DP-Mult-Adapt \
   --epsilons 100 500 1000 1500 2000 2500 3000 5000 \
   --delta 1e-5 \
   --sparsities 0.1 1.0 \

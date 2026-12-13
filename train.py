@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Single-run entry point for both tasks.
 
-    python train.py --dataset cifar10 --model resnet18 --method dp_mult \
+    python train.py --dataset cifar10 --model resnet18 --method DP-Mult \
         --epsilon 1000 --delta 1e-5 --sparsity 1.0
 
-    python train.py --dataset sst2 --model bert_base --method dp_mult \
+    python train.py --dataset sst2 --model bert_base --method DP-Mult \
         --epsilon 10000 --delta 1e-5 --sparsity 0.001 --max-seq-length 64
 
 The task is inferred from `--dataset` (cifar10/cifar100/eurosat -> vision,
@@ -74,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--model", default=UNSET,
                         help="resnet18 | vit_b16 (vision); bert_base (language)")
     common.add_argument("--method", required=True,
-                        help="no_noise | add_gauss | static_mult | dp_mult")
+                        help="DP-Mult (static_mult) | DP-Mult-Adapt (dp_mult) | Add-Gauss | no_noise")
     common.add_argument("--task", choices=("vision", "language"), default=UNSET,
                         help="normally inferred from --dataset")
     common.add_argument("--epsilon", type=float, default=UNSET)

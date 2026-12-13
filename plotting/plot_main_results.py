@@ -9,12 +9,8 @@ common additive reference). The CSVs are the single source of truth: nothing is
 hardcoded here, so re-running a sweep and re-exporting the CSVs is enough to
 refresh the figures.
 
-Figure sizes are set to the width the paper actually renders them at (a
-two-column `figure*` in a 7in text block), so the PDF applies no further
-scaling and the point sizes below are the point sizes a reader sees. Rendering
-uses LaTeX when available so the fonts match the body text, and falls back to
-matplotlib's Computer Modern mathtext otherwise; the fallback changes only the
-typeface, never the data.
+These supplementary plots show the original single-seed sweeps, including
+DP-Mult-Adapt. The horizontal axis uses the raw calibration budget.
 """
 from __future__ import annotations
 
@@ -30,8 +26,6 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
 # --- Geometry -------------------------------------------------------------
-# USENIX: \textwidth = 7.00in. The paper includes these at the fractions below,
-# so drawing at exactly that size keeps 1pt in the script equal to 1pt on paper.
 TEXTWIDTH_IN = 7.00
 VISION_WIDTH = 0.88 * TEXTWIDTH_IN   # 6.16 in
 LANGUAGE_WIDTH = 0.78 * TEXTWIDTH_IN  # 5.46 in
@@ -42,10 +36,10 @@ FS_TITLE = 8.5
 FS_LEGEND = 7.5
 FS_ANNOT = 6.5
 
-# --- Display names, matching the paper's macros (\addg, \sysfix, \sys) -----
+# Display names are independent of the archived CSV method identifiers.
 ADD = "Add-Gauss"
-STATIC = r"DP-Mult$^{*}$"
-OURS = "DP-Mult"
+STATIC = "DP-Mult"
+ADAPT = "DP-Mult-Adapt"
 
 # Colour scheme after a published four-colour palette (Cheong et al., Cell 2023:
 # #55B7E6 / #193E8F / #E53528 / #F09739), extended with a neutral grey. The
@@ -60,9 +54,9 @@ C_ADD = "#828D93"        # neutral grey: the baseline should recede
 C_STATIC_LIGHT = "#F09739"
 C_STATIC_MID = "#E53528"
 C_STATIC_DARK = "#982C2C"
-C_OURS_LIGHT = "#55B7E6"
-C_OURS_MID = "#2681B6"
-C_OURS_DARK = "#193E8F"
+C_ADAPT_LIGHT = "#55B7E6"
+C_ADAPT_MID = "#2681B6"
+C_ADAPT_DARK = "#193E8F"
 C_CLEAN = "#000000"      # the no-noise ceiling: a thin black dash-dot rule, distinct from the grey Add-Gauss baseline
 CLEAN_STYLE = dict(color=C_CLEAN, linestyle=(0, (6, 2, 1, 2)), linewidth=0.9)
 CLEAN_LABEL = "No noise"
@@ -74,15 +68,15 @@ VISION_SERIES = [
     (ADD,                  "add_gauss",   None, C_ADD,          (0, (6, 2)),     "x", True,  1.1, 2),
     (f"{STATIC} (10\\%)",  "static_mult", 0.1,  C_STATIC_LIGHT, (0, (4, 1.6)),   "s", False, 1.1, 3),
     (f"{STATIC} (100\\%)", "static_mult", 1.0,  C_STATIC_DARK,  (0, (1.5, 1.2)), "s", True,  1.3, 3),
-    (f"{OURS} (10\\%)",    "dp_mult",     0.1,  C_OURS_LIGHT,   "-",             "o", False, 1.2, 4),
-    (f"{OURS} (100\\%)",   "dp_mult",     1.0,  C_OURS_DARK,    "-",             "o", True,  1.7, 5),
+    (f"{ADAPT} (10\\%)",    "dp_mult",     0.1,  C_ADAPT_LIGHT,   "-",             "o", False, 1.2, 4),
+    (f"{ADAPT} (100\\%)",   "dp_mult",     1.0,  C_ADAPT_DARK,    "-",             "o", True,  1.7, 5),
 ]
 
 # Language: kappa = 10% is the densest setting here (the reverse of vision), so
 # it is the one that takes the darkest hue and the heaviest stroke.
 LANGUAGE_FAMILIES = (
     ("static_mult", STATIC, [C_STATIC_LIGHT, C_STATIC_MID, C_STATIC_DARK]),
-    ("dp_mult",     OURS,   [C_OURS_LIGHT, C_OURS_MID, C_OURS_DARK]),
+    ("dp_mult",     ADAPT,   [C_ADAPT_LIGHT, C_ADAPT_MID, C_ADAPT_DARK]),
 )
 # (label, density, marker, filled, linestyle, linewidth)
 LANGUAGE_DENSITIES = [

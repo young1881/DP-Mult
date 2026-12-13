@@ -43,14 +43,14 @@ COMMON=(
   --out-dir ./results
 )
 
-# Clean baseline, additive reference, and Static-Mult at lr_backbone=2e-5.
+# Clean baseline, additive reference, and DP-Mult at lr_backbone=2e-5.
 python sweep.py "${COMMON[@]}" \
-  --methods no_noise add_gauss static_mult \
+  --methods no_noise Add-Gauss DP-Mult \
   --lr-backbone 2e-5 \
   --experiment-name nlp_sst2_lr2e5 "$@"
 
-# DP-Mult at its tuned lr_backbone=5e-6.
+# DP-Mult-Adapt at its tuned lr_backbone=5e-6.
 python sweep.py "${COMMON[@]}" \
-  --methods dp_mult \
+  --methods DP-Mult-Adapt \
   --lr-backbone 5e-6 \
   --experiment-name nlp_sst2_dpmult_lr5e6 "$@"

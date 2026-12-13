@@ -40,9 +40,15 @@ def test_multiplicative_methods_are_the_w_mechanisms():
     assert MULTIPLICATIVE_METHODS == {"static_mult", "dp_mult"}
 
 
-@pytest.mark.parametrize("raw", ["dp_mult", "DP-Mult", " dp-mult ", "DP_MULT"])
-def test_canonicalize_normalizes_case_and_dashes(raw):
-    assert canonicalize_method_name(raw) == "dp_mult"
+@pytest.mark.parametrize("raw,key", [
+    ("DP-Mult", "static_mult"), (" dp-mult ", "static_mult"),
+    ("DP-Mult-Adapt", "dp_mult"), ("dp_mult_adapt", "dp_mult"),
+    ("Add-Gauss", "add_gauss"), ("DP_MULT", "dp_mult"),
+    *[(name, name) for name in PAPER_METHODS],
+])
+def test_paper_names_and_saved_keys(raw, key):
+    assert canonicalize_method_name(raw) == key
+    assert canonicalize_method_name(key) == key
 
 
 @pytest.mark.parametrize(
@@ -51,9 +57,6 @@ def test_canonicalize_normalizes_case_and_dashes(raw):
      "gaussian", "mult", "", "dp-multiplicative"],
 )
 def test_unsupported_names_are_rejected_not_silently_aliased(unsupported):
-    # No alias layer: a name outside PAPER_METHODS must fail loudly rather than
-    # resolve to something the paper labels differently. This is why the four
-    # names in the CLI, the CSVs and the paper cannot drift apart.
     with pytest.raises(ValueError, match="Unsupported method"):
         canonicalize_method_name(unsupported)
 
@@ -64,13 +67,15 @@ def test_unsupported_names_are_rejected_not_silently_aliased(unsupported):
         ("no_noise", NoNoiseObfuscator),
         ("add_gauss", AddGaussObfuscator),
         ("static_mult", StaticMultObfuscator),
+        ("DP-Mult", StaticMultObfuscator),
+        ("DP-Mult-Adapt", DPMultObfuscator),
         ("dp_mult", DPMultObfuscator),
     ],
 )
 def test_build_obfuscator_dispatch(method, expected):
     ob = build_obfuscator(method=method, input_dim=8, sigma=0.1, sparsity=1.0)
     assert isinstance(ob, expected)
-    assert ob.method_name == method
+    assert ob.method_name == canonicalize_method_name(method)
 
 
 def test_build_flat_obfuscator_rejects_additive_methods():

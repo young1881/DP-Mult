@@ -2,7 +2,7 @@
 """Grid entry point for both tasks, with per-cell resume.
 
     python sweep.py --datasets cifar10 --models resnet18 \
-        --methods no_noise add_gauss static_mult dp_mult \
+        --methods no_noise Add-Gauss DP-Mult DP-Mult-Adapt \
         --epsilons 100 500 1000 --delta 1e-5 --sparsities 0.1 1.0
 
 One "cell" is a (dataset, model, method, sparsity, epsilon, seed) combination.
@@ -24,7 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from dpmult.obfuscators import MULTIPLICATIVE_METHODS, PAPER_METHODS
+from dpmult.obfuscators import MULTIPLICATIVE_METHODS, PAPER_METHODS, canonicalize_method_name
 from train import LANGUAGE_ONLY, VISION_ONLY, infer_task
 
 
@@ -119,7 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     grid.add_argument("--datasets", nargs="+", required=True)
     grid.add_argument("--models", nargs="+", required=True)
     grid.add_argument("--methods", nargs="+", required=True,
-                      choices=list(PAPER_METHODS))
+                      type=canonicalize_method_name, choices=list(PAPER_METHODS),
+                      metavar="METHOD", help="DP-Mult, DP-Mult-Adapt, Add-Gauss, no_noise or legacy keys")
     grid.add_argument("--epsilons", nargs="+", type=float, required=True)
     grid.add_argument("--sparsities", nargs="+", type=float, default=[1.0])
     grid.add_argument("--seeds", nargs="+", type=int, default=[0])

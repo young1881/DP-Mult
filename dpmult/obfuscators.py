@@ -1,23 +1,15 @@
 """The four release mechanisms compared in the paper.
 
-All four mechanisms first project each input row onto the L₂ sphere of radius s
-(paper eq.~1); the `x` in the formulas below is the projected row.
+The formulas below use an input row after task-specific preprocessing.
+DP-Mult uses the static_mult result key. DP-Mult-Adapt uses dp_mult.
 
     no_noise      identity; the clean baseline (no noise added)
     add_gauss     y = x + sigma * N(0, I)      additive, per-record draw
     static_mult   y = x @ W,  W = I + mask * C  multiplicative, W fixed
     dp_mult       y = x @ W,  W = I + mask * V  multiplicative, V trained
 
-Two invariants hold throughout and are load-bearing for the threat model:
-
-1. Every mechanism perturbs at BOTH training and evaluation time. The untrusted
-   side never sees a cleaner object at inference than it saw during training.
-   `add_gauss` redraws its noise on every forward pass; the multiplicative
-   mechanisms are deterministic given W, which is drawn once and reused.
-
-2. The multiplicative mechanisms always operate in W-space -- there is no
-   `if self.training` branch that would switch W off. `dp_mult` trains the
-   entries of V under the fixed mask, so the sparsity pattern never changes.
+The multiplicative variants apply W in both training and evaluation.
+Only DP-Mult-Adapt trains the nonzero entries under a fixed mask.
 
 For the language task the flattened (seq_len * hidden_dim) dimension makes a
 dense W infeasible, so `FlatStaticMultObfuscator` / `FlatDPMultObfuscator`
@@ -126,7 +118,14 @@ def _indexed_sparse_mul(x_flat, rows, cols, values, flat_dim):
 
 
 def _normalize_method_name(method: str) -> str:
-    return method.strip().lower().replace("-", "_")
+    # Resolve paper names before folding dashes. Historical result keys must
+    # retain their meaning when loading CSVs, checkpoints and resumed sweeps.
+    name = method.strip().lower()
+    if name == "dp-mult":
+        return "static_mult"
+    if name in {"dp-mult-adapt", "dp_mult_adapt"}:
+        return "dp_mult"
+    return name.replace("-", "_")
 
 
 def _clamp_sparsity(sparsity: float) -> float:
@@ -459,15 +458,11 @@ FLAT_METHODS = frozenset({"static_mult", "dp_mult"})
 
 
 def canonicalize_method_name(method: str) -> str:
-    """Normalize a CLI method name and reject anything outside PAPER_METHODS.
-
-    No aliases are accepted: this artifact is a fresh snapshot, so legacy names
-    would only invite confusion with the paper's terminology.
-    """
+    """Resolve a paper name or legacy identifier to its stable result key."""
     key = _normalize_method_name(method)
     if key not in PAPER_METHODS:
         raise ValueError(
-            f"Unsupported method '{method}'. Supported: {', '.join(PAPER_METHODS)}"
+            f"Unsupported method '{method}'. Supported: DP-Mult, DP-Mult-Adapt, {', '.join(PAPER_METHODS)}"
         )
     return key
 
@@ -514,5 +509,5 @@ def build_flat_obfuscator(
         )
     raise ValueError(
         f"Method '{method}' is not a flattened multiplicative mechanism. "
-        f"Supported: {', '.join(sorted(FLAT_METHODS))}"
+        f"Supported: DP-Mult, DP-Mult-Adapt, {', '.join(sorted(FLAT_METHODS))}"
     )
