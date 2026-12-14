@@ -1,9 +1,11 @@
 import pytest
 import torch
+
 from scripts.nlp_batch import diagnostic_sample_indices
 
-@pytest.mark.parametrize('device', ['cpu'] + (['cuda'] if torch.cuda.is_available() else []))
-@pytest.mark.parametrize('size', [0, 1, 17, 4096, 24038972, 229902378])
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize("size", [0, 1, 17, 4096, 24038972, 229902378])
 def test_large_sparse_diagnostics_stay_in_bounds(size, device):
     indices = diagnostic_sample_indices(size, device)
     assert indices.dtype == torch.long

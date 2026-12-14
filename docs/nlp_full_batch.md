@@ -48,20 +48,21 @@ trajectory.
 Use the environment and offline assets produced by `scripts/prepare_nlp.py`:
 
 ```bash
-export DPMULT_NLP_PREP=/path/to/nlp_preparation
-export DPMULT_NLP_BATCH=/path/to/nlp_results
+export DPMULT_NLP_PREP="$PWD/results/nlp_preparation"
+export DPMULT_NLP_BATCH="$PWD/results/nlp_full"
+python scripts/prepare_nlp.py --output-dir "$DPMULT_NLP_PREP"
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false
 python scripts/nlp_batch.py --check-grid
 python scripts/nlp_batch.py --validate
 python scripts/nlp_batch.py
 ```
 
-Use a detached service/session for the final command. The batch does not shut
-down the rented instance when it exits. All training subprocesses use offline
-model/data loading; no downloads are started by this command.
+The preparation command pins model and dataset revisions and runs on CPU.
+Check that prep_status.json reports ready before training. Use Linux and
+CUDA for validation and training. Workers load the saved assets offline.
 
 For single-GPU concurrency use `python scripts/nlp_sphere.py --jobs 3` in
-place of the serial controller. Use `--benchmark` to time 1¨C4 concurrent
+place of the serial controller. Use `--benchmark` to time 1 to 4 concurrent
 SST-2/BERT workers before choosing the number of jobs. Supply a separate
 output directory. To reuse calibrated radii, copy the matching six training
 JSONs into `radii/`. The optional `--original manifest.json` checks the grid.

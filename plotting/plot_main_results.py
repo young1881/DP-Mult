@@ -9,9 +9,10 @@ common additive reference). The CSVs are the single source of truth: nothing is
 hardcoded here, so re-running a sweep and re-exporting the CSVs is enough to
 refresh the figures.
 
-These supplementary plots show the original single-seed sweeps, including
+These supplementary plots show the released seed-0 measurements, including
 DP-Mult-Adapt. The horizontal axis uses the raw calibration budget.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -27,7 +28,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 
 # --- Geometry -------------------------------------------------------------
 TEXTWIDTH_IN = 7.00
-VISION_WIDTH = 0.88 * TEXTWIDTH_IN   # 6.16 in
+VISION_WIDTH = 0.88 * TEXTWIDTH_IN  # 6.16 in
 LANGUAGE_WIDTH = 0.78 * TEXTWIDTH_IN  # 5.46 in
 
 FS_TICK = 7.0
@@ -36,7 +37,7 @@ FS_TITLE = 8.5
 FS_LEGEND = 7.5
 FS_ANNOT = 6.5
 
-# Display names are independent of the archived CSV method identifiers.
+# Paper labels also identify rows in each results table.
 ADD = "Add-Gauss"
 STATIC = "DP-Mult"
 ADAPT = "DP-Mult-Adapt"
@@ -50,39 +51,39 @@ ADAPT = "DP-Mult-Adapt"
 # Both figures obey the same darkness-to-density rule, even though the two
 # sweeps use different density grids ({10, 100}% in vision, {0.1, 1, 10}% in
 # language), so a reader carries one legend convention across them.
-C_ADD = "#828D93"        # neutral grey: the baseline should recede
+C_ADD = "#828D93"  # neutral grey: the baseline should recede
 C_STATIC_LIGHT = "#F09739"
 C_STATIC_MID = "#E53528"
 C_STATIC_DARK = "#982C2C"
 C_ADAPT_LIGHT = "#55B7E6"
 C_ADAPT_MID = "#2681B6"
 C_ADAPT_DARK = "#193E8F"
-C_CLEAN = "#000000"      # the no-noise ceiling: a thin black dash-dot rule, distinct from the grey Add-Gauss baseline
+C_CLEAN = "#000000"  # the no-noise ceiling: a thin black dash-dot rule, distinct from the grey Add-Gauss baseline
 CLEAN_STYLE = dict(color=C_CLEAN, linestyle=(0, (6, 2, 1, 2)), linewidth=0.9)
-CLEAN_LABEL = "No noise"
+CLEAN_LABEL = "Clean"
 
 # (label, method, sparsity, colour, linestyle, marker, filled, linewidth, zorder)
 # kappa = 100% is the densest vision setting, so it takes the darkest hue and
 # the heaviest stroke.
 VISION_SERIES = [
-    (ADD,                  "add_gauss",   None, C_ADD,          (0, (6, 2)),     "x", True,  1.1, 2),
-    (f"{STATIC} (10\\%)",  "static_mult", 0.1,  C_STATIC_LIGHT, (0, (4, 1.6)),   "s", False, 1.1, 3),
-    (f"{STATIC} (100\\%)", "static_mult", 1.0,  C_STATIC_DARK,  (0, (1.5, 1.2)), "s", True,  1.3, 3),
-    (f"{ADAPT} (10\\%)",    "dp_mult",     0.1,  C_ADAPT_LIGHT,   "-",             "o", False, 1.2, 4),
-    (f"{ADAPT} (100\\%)",   "dp_mult",     1.0,  C_ADAPT_DARK,    "-",             "o", True,  1.7, 5),
+    (ADD, "Add-Gauss", None, C_ADD, (0, (6, 2)), "x", True, 1.1, 2),
+    (f"{STATIC} (10\\%)", "DP-Mult", 0.1, C_STATIC_LIGHT, (0, (4, 1.6)), "s", False, 1.1, 3),
+    (f"{STATIC} (100\\%)", "DP-Mult", 1.0, C_STATIC_DARK, (0, (1.5, 1.2)), "s", True, 1.3, 3),
+    (f"{ADAPT} (10\\%)", "DP-Mult-Adapt", 0.1, C_ADAPT_LIGHT, "-", "o", False, 1.2, 4),
+    (f"{ADAPT} (100\\%)", "DP-Mult-Adapt", 1.0, C_ADAPT_DARK, "-", "o", True, 1.7, 5),
 ]
 
 # Language: kappa = 10% is the densest setting here (the reverse of vision), so
 # it is the one that takes the darkest hue and the heaviest stroke.
 LANGUAGE_FAMILIES = (
-    ("static_mult", STATIC, [C_STATIC_LIGHT, C_STATIC_MID, C_STATIC_DARK]),
-    ("dp_mult",     ADAPT,   [C_ADAPT_LIGHT, C_ADAPT_MID, C_ADAPT_DARK]),
+    ("DP-Mult", STATIC, [C_STATIC_LIGHT, C_STATIC_MID, C_STATIC_DARK]),
+    ("DP-Mult-Adapt", ADAPT, [C_ADAPT_LIGHT, C_ADAPT_MID, C_ADAPT_DARK]),
 )
 # (label, density, marker, filled, linestyle, linewidth)
 LANGUAGE_DENSITIES = [
     ("0.1\\%", 0.001, "o", False, (0, (1.5, 1.2)), 1.1),
-    ("1\\%",   0.01,  "s", False, (0, (4, 1.6)),   1.2),
-    ("10\\%",  0.1,   "^", True,  "-",             1.7),
+    ("1\\%", 0.01, "s", False, (0, (4, 1.6)), 1.2),
+    ("10\\%", 0.1, "^", True, "-", 1.7),
 ]
 
 EPS_NLP_MAX = 15000
@@ -147,7 +148,12 @@ def enable_latex() -> bool:
 
 def load_rows(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+        rows = list(csv.DictReader(f))
+    labels = {ADD, STATIC, ADAPT, CLEAN_LABEL}
+    unknown = {row["method"] for row in rows} - labels
+    if unknown:
+        raise ValueError(f"Unexpected methods in {path}: {unknown}")
+    return rows
 
 
 def _f(value: str | None) -> float | None:
@@ -183,15 +189,17 @@ def series(
 
 def clean_baseline(rows, dataset: str, model: str) -> float | None:
     for row in rows:
-        if row["dataset"] == dataset and row["model"] == model and row["method"] == "no_noise":
+        if row["dataset"] == dataset and row["model"] == model and row["method"] == "Clean":
             return _f(row.get("best_test_acc"))
     return None
 
 
 def budget_grid(rows, dataset: str, model: str) -> list[float]:
     values = {
-        eps for row in rows
-        if row["dataset"] == dataset and row["model"] == model
+        eps
+        for row in rows
+        if row["dataset"] == dataset
+        and row["model"] == model
         and (eps := _f(row.get("epsilon"))) is not None
     }
     return sorted(values)
@@ -203,10 +211,16 @@ def _draw(ax, xs, ys, *, color, linestyle, marker, filled, linewidth, zorder, la
     if not pairs:
         return
     ax.plot(
-        [p[0] for p in pairs], [p[1] for p in pairs],
-        color=color, linestyle=linestyle, marker=marker,
+        [p[0] for p in pairs],
+        [p[1] for p in pairs],
+        color=color,
+        linestyle=linestyle,
+        marker=marker,
         markerfacecolor=(color if filled else "white"),
-        markeredgecolor=color, linewidth=linewidth, zorder=zorder, label=label,
+        markeredgecolor=color,
+        linewidth=linewidth,
+        zorder=zorder,
+        label=label,
         clip_on=True,
     )
 
@@ -224,12 +238,21 @@ def _finish_axes(ax, ticks: list[int], *, show_xlabel: bool) -> None:
         ax.set_xlabel(r"Privacy budget $\epsilon$")
 
 
+def save_figure(fig, out_path: Path) -> None:
+    for label in fig.findobj(matplotlib.text.Text):
+        if not label.get_usetex():
+            label.set_text(label.get_text().replace(r"\%", "%"))
+    fig.savefig(out_path, bbox_inches="tight", pad_inches=0.04)
+
+
 def plot_vision(results_dir: Path, out_path: Path) -> None:
     n_rows, n_cols = len(CV_BACKBONES), len(CV_DATASETS)
     fig, axes = plt.subplots(
-        n_rows, n_cols,
+        n_rows,
+        n_cols,
         figsize=(VISION_WIDTH, 3.75),
-        sharex=False, sharey="row",
+        sharex=False,
+        sharey="row",
     )
 
     for r, (csv_name, model, backbone_label) in enumerate(CV_BACKBONES):
@@ -244,9 +267,16 @@ def plot_vision(results_dir: Path, out_path: Path) -> None:
 
             for label, method, sp, color, ls, mk, filled, lw, zo in VISION_SERIES:
                 _draw(
-                    ax, epsilons, series(rows, dataset, model, method, sp, epsilons),
-                    color=color, linestyle=ls, marker=mk, filled=filled,
-                    linewidth=lw, zorder=zo, label=label if (r == 0 and c == 0) else None,
+                    ax,
+                    epsilons,
+                    series(rows, dataset, model, method, sp, epsilons),
+                    color=color,
+                    linestyle=ls,
+                    marker=mk,
+                    filled=filled,
+                    linewidth=lw,
+                    zorder=zo,
+                    label=label if (r == 0 and c == 0) else None,
                 )
 
             _finish_axes(ax, VISION_TICKS, show_xlabel=(r == n_rows - 1))
@@ -262,11 +292,15 @@ def plot_vision(results_dir: Path, out_path: Path) -> None:
     # figure and would make the saved bounding box exceed the width the paper
     # renders it at, undoing the point-size matching above.
     fig.legend(
-        handles, labels, loc="lower center", ncol=3,
-        bbox_to_anchor=(0.5, -0.02), labelspacing=0.3,
+        handles,
+        labels,
+        loc="lower center",
+        ncol=3,
+        bbox_to_anchor=(0.5, -0.02),
+        labelspacing=0.3,
     )
     fig.tight_layout(pad=0.4, rect=(0, 0.10, 1, 1))
-    fig.savefig(out_path, bbox_inches="tight", pad_inches=0.02)
+    save_figure(fig, out_path)
     plt.close(fig)
 
 
@@ -275,7 +309,7 @@ def plot_language(results_dir: Path, out_path: Path) -> None:
     dataset, model = "sst2", "bert_base"
     epsilons = [e for e in budget_grid(rows, dataset, model) if e <= EPS_NLP_MAX]
 
-    add_series = series(rows, dataset, model, "add_gauss", None, epsilons)
+    add_series = series(rows, dataset, model, "Add-Gauss", None, epsilons)
     clean = clean_baseline(rows, dataset, model)
 
     fig, axes = plt.subplots(1, 2, figsize=(LANGUAGE_WIDTH, 2.45), sharey=True)
@@ -285,40 +319,58 @@ def plot_language(results_dir: Path, out_path: Path) -> None:
             ax.axhline(clean, zorder=1, **CLEAN_STYLE)
 
         _draw(
-            ax, epsilons, add_series, color=C_ADD, linestyle=(0, (6, 2)),
-            marker="x", filled=True, linewidth=1.1, zorder=2,
-            label=ADD if method == "static_mult" else None,
+            ax,
+            epsilons,
+            add_series,
+            color=C_ADD,
+            linestyle=(0, (6, 2)),
+            marker="x",
+            filled=True,
+            linewidth=1.1,
+            zorder=2,
+            label=ADD if method == "DP-Mult" else None,
         )
         for i, (density_label, density, marker, filled, ls, lw) in enumerate(LANGUAGE_DENSITIES):
             _draw(
-                ax, epsilons, series(rows, dataset, model, method, density, epsilons),
-                color=palette[i], linestyle=ls, marker=marker, filled=filled,
-                linewidth=lw, zorder=3 + i, label=f"{name} ({density_label})",
+                ax,
+                epsilons,
+                series(rows, dataset, model, method, density, epsilons),
+                color=palette[i],
+                linestyle=ls,
+                marker=marker,
+                filled=filled,
+                linewidth=lw,
+                zorder=3 + i,
+                label=f"{name} ({density_label})",
             )
 
         _finish_axes(ax, LANGUAGE_TICKS, show_xlabel=True)
         ax.set_title(name, pad=3)
 
-    axes[0].set_ylabel("Test accuracy (\\%)")
+    axes[0].set_ylabel("Validation accuracy (\\%)")
 
     # Shared bottom legend, matching the vision figure: Add-Gauss is drawn in
     # both panels but appears once, and the no-noise rule is named here rather
     # than annotated inside the axes.
     handles, labels = [], []
     for ax in axes:
-        for h, l in zip(*ax.get_legend_handles_labels()):
-            if l not in labels:
-                handles.append(h)
-                labels.append(l)
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            if label not in labels:
+                handles.append(handle)
+                labels.append(label)
     if clean is not None:
         handles.append(Line2D([], [], **CLEAN_STYLE))
         labels.append(CLEAN_LABEL)
     fig.legend(
-        handles, labels, loc="lower center", ncol=4,
-        bbox_to_anchor=(0.5, -0.015), labelspacing=0.3,
+        handles,
+        labels,
+        loc="lower center",
+        ncol=4,
+        bbox_to_anchor=(0.5, -0.015),
+        labelspacing=0.3,
     )
     fig.tight_layout(pad=0.4, rect=(0, 0.13, 1, 1))
-    fig.savefig(out_path, bbox_inches="tight", pad_inches=0.02)
+    save_figure(fig, out_path)
     plt.close(fig)
 
 
@@ -327,12 +379,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-dir", default=str(here.parent / "results_paper"))
     parser.add_argument("--out-dir", default=str(here.parent / "figures"))
+    parser.add_argument("--latex", action="store_true", help="Use LaTeX if installed")
     args = parser.parse_args()
 
     results_dir, out_dir = Path(args.results_dir), Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    mode = "usetex" if enable_latex() else "mathtext-cm fallback"
+    if args.latex and enable_latex():
+        mode = "usetex"
+    else:
+        configure_style(False)
+        mode = "mathtext"
 
     vision_path = out_dir / "utility_curves_vision.png"
     plot_vision(results_dir, vision_path)

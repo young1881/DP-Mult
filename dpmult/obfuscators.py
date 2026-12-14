@@ -1,21 +1,21 @@
 """The four release mechanisms compared in the paper.
 
 The formulas below use an input row after task-specific preprocessing.
-DP-Mult uses the static_mult result key. DP-Mult-Adapt uses dp_mult.
 
-    no_noise      identity; the clean baseline (no noise added)
-    add_gauss     y = x + sigma * N(0, I)      additive, per-record draw
-    static_mult   y = x @ W,  W = I + mask * C  multiplicative, W fixed
-    dp_mult       y = x @ W,  W = I + mask * V  multiplicative, V trained
+    Clean          identity, the clean baseline (no noise added)
+    Add-Gauss      y = x + sigma * N(0, I)      additive, per-record draw
+    DP-Mult        y = x @ W,  W = I + mask * C  multiplicative, W fixed
+    DP-Mult-Adapt  y = x @ W,  W = I + mask * V  multiplicative, V trained
 
 The multiplicative variants apply W in both training and evaluation.
 Only DP-Mult-Adapt trains the nonzero entries under a fixed mask.
 
 For the language task the flattened (seq_len * hidden_dim) dimension makes a
-dense W infeasible, so `FlatStaticMultObfuscator` / `FlatDPMultObfuscator`
+dense W infeasible, so `FlatDPMultObfuscator` / `FlatDPMultAdaptObfuscator`
 store only the non-zero entries of Delta = W - I in COO form and stream the
 product in chunks (see `_IndexedSparseMulFn`).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -23,7 +23,6 @@ from typing import Optional
 
 import torch
 import torch.nn as nn
-
 
 # ---------------------------------------------------------------------------
 # Custom autograd for the sparse trainable W.
@@ -63,7 +62,10 @@ class _IndexedSparseMulFn(torch.autograd.Function):
         batch_size = x_flat.size(0)
         nnz = values.numel()
         perturbation = torch.zeros(
-            batch_size, flat_dim, device=x_flat.device, dtype=x_flat.dtype,
+            batch_size,
+            flat_dim,
+            device=x_flat.device,
+            dtype=x_flat.dtype,
         )
         for s in range(0, nnz, chunk):
             e = min(s + chunk, nnz)
@@ -87,10 +89,13 @@ class _IndexedSparseMulFn(torch.autograd.Function):
         grad_values = torch.empty_like(values) if need_v else None
         grad_x = (
             torch.zeros(
-                batch_size, ctx.flat_dim,
-                device=grad_output.device, dtype=grad_output.dtype,
+                batch_size,
+                ctx.flat_dim,
+                device=grad_output.device,
+                dtype=grad_output.dtype,
             )
-            if need_x else None
+            if need_x
+            else None
         )
         for s in range(0, nnz, chunk):
             e = min(s + chunk, nnz)
@@ -115,17 +120,6 @@ def _indexed_sparse_mul(x_flat, rows, cols, values, flat_dim):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _normalize_method_name(method: str) -> str:
-    # Resolve paper names before folding dashes. Historical result keys must
-    # retain their meaning when loading CSVs, checkpoints and resumed sweeps.
-    name = method.strip().lower()
-    if name == "dp-mult":
-        return "static_mult"
-    if name in {"dp-mult-adapt", "dp_mult_adapt"}:
-        return "dp_mult"
-    return name.replace("-", "_")
 
 
 def _clamp_sparsity(sparsity: float) -> float:
@@ -153,7 +147,7 @@ def max_norm_clip_rows(x: torch.Tensor, norm_c: float, eps: float = 1e-6) -> tor
     """Scale each record down so its L2 norm is at most `norm_c`.
 
     Unlike `utils.project_rows_l2` this only shrinks: records already inside the
-    ball are untouched. It is what bounds the sensitivity of `add_gauss`.
+    ball are untouched. It is what bounds the sensitivity of `Add-Gauss`.
     """
     shape = x.shape
     flat = x.reshape(x.size(0), -1)
@@ -204,7 +198,7 @@ class BaseObfuscator(nn.Module):
 class NoNoiseObfuscator(BaseObfuscator):
     """Clean baseline: releases the projected input unchanged."""
 
-    method_name = "no_noise"
+    method_name = "Clean"
 
     def __init__(self, input_dim: int, sigma: float = 0.0, sparsity: float = 0.0):
         super().__init__(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
@@ -225,10 +219,11 @@ class AddGaussObfuscator(BaseObfuscator):
     de-noised object at inference.
     """
 
-    method_name = "add_gauss"
+    method_name = "Add-Gauss"
 
-    def __init__(self, input_dim: int, sigma: float, sparsity: float = 0.0,
-                 clip_norm_c: float = 1.0):
+    def __init__(
+        self, input_dim: int, sigma: float, sparsity: float = 0.0, clip_norm_c: float = 1.0
+    ):
         super().__init__(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
         if clip_norm_c < 0:
             raise ValueError("clip_norm_c must be >= 0")
@@ -244,7 +239,7 @@ class AddGaussObfuscator(BaseObfuscator):
         return clipped + (self.sigma * torch.randn_like(clipped))
 
 
-class StaticMultObfuscator(BaseObfuscator):
+class DPMultObfuscator(BaseObfuscator):
     """Multiplicative release with a fixed W = I + mask * C (dense storage).
 
     W is drawn once at construction and held as a buffer, so the release is a
@@ -252,7 +247,7 @@ class StaticMultObfuscator(BaseObfuscator):
     training and evaluation.
     """
 
-    method_name = "static_mult"
+    method_name = "DP-Mult"
 
     def __init__(self, input_dim: int, sigma: float, sparsity: float):
         super().__init__(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
@@ -273,7 +268,7 @@ class StaticMultObfuscator(BaseObfuscator):
         return x @ self.W.to(device=x.device, dtype=x.dtype)
 
 
-class DPMultObfuscator(BaseObfuscator):
+class DPMultAdaptObfuscator(BaseObfuscator):
     """Multiplicative release with a trained W = I + mask * V (dense storage).
 
     V is initialized from the calibrated Gaussian draw and then optimized by the
@@ -282,7 +277,7 @@ class DPMultObfuscator(BaseObfuscator):
     training and evaluation.
     """
 
-    method_name = "dp_mult"
+    method_name = "DP-Mult-Adapt"
 
     def __init__(self, input_dim: int, sigma: float, sparsity: float):
         super().__init__(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
@@ -304,7 +299,7 @@ class DPMultObfuscator(BaseObfuscator):
         return x @ w.to(device=x.device, dtype=x.dtype)
 
 
-class FlatStaticMultObfuscator(BaseObfuscator):
+class FlatDPMultObfuscator(BaseObfuscator):
     """Fixed W on the flattened (seq_len * hidden_dim) token block.
 
     Uses W = I + Delta with Delta sparse in COO form, so only the non-zero
@@ -312,7 +307,7 @@ class FlatStaticMultObfuscator(BaseObfuscator):
     language configuration. Forward is y = x + x @ Delta.
     """
 
-    method_name = "static_mult"
+    method_name = "DP-Mult"
 
     def __init__(self, seq_len: int, hidden_dim: int, sigma: float, sparsity: float):
         flat_dim = seq_len * hidden_dim
@@ -346,7 +341,8 @@ class FlatStaticMultObfuscator(BaseObfuscator):
 
     def _get_delta(self) -> torch.Tensor:
         return torch.sparse_coo_tensor(
-            self._delta_indices, self._delta_values,
+            self._delta_indices,
+            self._delta_values,
             size=(self.flat_dim, self.flat_dim),
         )
 
@@ -373,7 +369,7 @@ class FlatStaticMultObfuscator(BaseObfuscator):
         return y_flat.reshape(batch_size, self.seq_len, self.hidden_dim)
 
 
-class FlatDPMultObfuscator(BaseObfuscator):
+class FlatDPMultAdaptObfuscator(BaseObfuscator):
     """Trained W on the flattened token block; only Delta's values are learned.
 
     The sparse pattern (indices) is fixed at construction; the values are
@@ -381,7 +377,7 @@ class FlatDPMultObfuscator(BaseObfuscator):
     autograd path, but both apply the same W.
     """
 
-    method_name = "dp_mult"
+    method_name = "DP-Mult-Adapt"
 
     def __init__(self, seq_len: int, hidden_dim: int, sigma: float, sparsity: float):
         flat_dim = seq_len * hidden_dim
@@ -402,7 +398,9 @@ class FlatDPMultObfuscator(BaseObfuscator):
             init_values = torch.zeros(0)
 
         tmp = torch.sparse_coo_tensor(
-            indices, init_values, size=(flat_dim, flat_dim),
+            indices,
+            init_values,
+            size=(flat_dim, flat_dim),
         ).coalesce()
         self.register_buffer("_delta_indices", tmp.indices())
         self._delta_values = nn.Parameter(tmp.values().clone())
@@ -410,7 +408,8 @@ class FlatDPMultObfuscator(BaseObfuscator):
 
     def _get_delta(self) -> torch.Tensor:
         return torch.sparse_coo_tensor(
-            self._delta_indices, self._delta_values,
+            self._delta_indices,
+            self._delta_values,
             size=(self.flat_dim, self.flat_dim),
         )
 
@@ -444,27 +443,26 @@ class FlatDPMultObfuscator(BaseObfuscator):
 # ---------------------------------------------------------------------------
 
 # The four mechanisms the paper reports, in table order.
-PAPER_METHODS = ("no_noise", "add_gauss", "static_mult", "dp_mult")
+PAPER_METHODS = ("Clean", "Add-Gauss", "DP-Mult", "DP-Mult-Adapt")
 
 # Mechanisms whose release is x @ W. These are the ones for which sparsity is
 # meaningful, for which sigma_C is calibrated by dpmult_isotropic_sigma, and for
 # which the f(W) / isotropy diagnostics are reported.
-MULTIPLICATIVE_METHODS = frozenset({"static_mult", "dp_mult"})
+MULTIPLICATIVE_METHODS = frozenset({"DP-Mult", "DP-Mult-Adapt"})
 
 # Mechanisms dispatched through the flattened (per-sentence) obfuscators in the
 # language task. The vision task always uses build_obfuscator with
 # input_dim = C*H*W, which is per-record by construction.
-FLAT_METHODS = frozenset({"static_mult", "dp_mult"})
+FLAT_METHODS = frozenset({"DP-Mult", "DP-Mult-Adapt"})
 
 
 def canonicalize_method_name(method: str) -> str:
-    """Resolve a paper name or legacy identifier to its stable result key."""
-    key = _normalize_method_name(method)
-    if key not in PAPER_METHODS:
-        raise ValueError(
-            f"Unsupported method '{method}'. Supported: DP-Mult, DP-Mult-Adapt, {', '.join(PAPER_METHODS)}"
-        )
-    return key
+    """Use one method label from CLI parsing through saved results."""
+    key = method.strip().casefold()
+    for label in PAPER_METHODS:
+        if label.casefold() == key:
+            return label
+    raise ValueError(f"Unsupported method '{method}'. Supported: {', '.join(PAPER_METHODS)}")
 
 
 def build_obfuscator(
@@ -476,17 +474,19 @@ def build_obfuscator(
 ) -> BaseObfuscator:
     """Build the dense-W obfuscator for a p-dimensional release (vision task)."""
     key = canonicalize_method_name(method)
-    if key == "no_noise":
+    if key == "Clean":
         return NoNoiseObfuscator(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
-    if key == "add_gauss":
+    if key == "Add-Gauss":
         return AddGaussObfuscator(
-            input_dim=input_dim, sigma=sigma, sparsity=sparsity,
+            input_dim=input_dim,
+            sigma=sigma,
+            sparsity=sparsity,
             clip_norm_c=clip_norm_c,
         )
-    if key == "static_mult":
-        return StaticMultObfuscator(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
-    if key == "dp_mult":
+    if key == "DP-Mult":
         return DPMultObfuscator(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
+    if key == "DP-Mult-Adapt":
+        return DPMultAdaptObfuscator(input_dim=input_dim, sigma=sigma, sparsity=sparsity)
     raise AssertionError(f"unreachable: {key}")  # canonicalize_method_name guards this
 
 
@@ -499,15 +499,21 @@ def build_flat_obfuscator(
 ) -> BaseObfuscator:
     """Build the COO-sparse obfuscator on the flattened token block (language)."""
     key = canonicalize_method_name(method)
-    if key == "static_mult":
-        return FlatStaticMultObfuscator(
-            seq_len=seq_len, hidden_dim=hidden_dim, sigma=sigma, sparsity=sparsity,
-        )
-    if key == "dp_mult":
+    if key == "DP-Mult":
         return FlatDPMultObfuscator(
-            seq_len=seq_len, hidden_dim=hidden_dim, sigma=sigma, sparsity=sparsity,
+            seq_len=seq_len,
+            hidden_dim=hidden_dim,
+            sigma=sigma,
+            sparsity=sparsity,
+        )
+    if key == "DP-Mult-Adapt":
+        return FlatDPMultAdaptObfuscator(
+            seq_len=seq_len,
+            hidden_dim=hidden_dim,
+            sigma=sigma,
+            sparsity=sparsity,
         )
     raise ValueError(
         f"Method '{method}' is not a flattened multiplicative mechanism. "
-        f"Supported: DP-Mult, DP-Mult-Adapt, {', '.join(sorted(FLAT_METHODS))}"
+        f"Supported: {', '.join(sorted(FLAT_METHODS))}"
     )

@@ -9,7 +9,9 @@ The released object Y is the only thing the untrusted side sees, at training
 and test time alike. Noise mechanisms are calibrated from (epsilon, delta)
 with worst-case sensitivity Delta_2 = 2s by the analytic Gaussian mechanism.
 """
+
 from __future__ import annotations
+
 import argparse
 import csv
 import math
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,9 +35,9 @@ from dpmult import privacy
 from dpmult.cache import DiskCache
 from dpmult.metrics import AverageMeter, accuracy, matrix_metrics, relative_distortion
 from dpmult.obfuscators import (
-    AddGaussObfuscator,
-    DPMultObfuscator,
     MULTIPLICATIVE_METHODS,
+    AddGaussObfuscator,
+    DPMultAdaptObfuscator,
     build_obfuscator,
     canonicalize_method_name,
 )
@@ -75,7 +78,7 @@ VISION_DEFAULTS: dict[str, Any] = {
     "train_ratio": 0.8,
     "augment": "basic",
     "normalize": "auto",
-    "project_input": False,
+    "project_input": True,
     "lr_cls": 0.1,
     "lr_backbone": None,
     "lr_head": None,
@@ -185,7 +188,9 @@ class ObfuscatedClassifier(nn.Module):
             x_tilde = self.obfuscator.prepare_input(x_tilde)
         return x_tilde, y
 
-    def _post_obfuscation_image(self, obfuscated_flat: torch.Tensor, batch_size: int) -> torch.Tensor:
+    def _post_obfuscation_image(
+        self, obfuscated_flat: torch.Tensor, batch_size: int
+    ) -> torch.Tensor:
         images = obfuscated_flat.reshape(batch_size, *self.image_shape)
         if self.resize_after_obf is not None:
             images = F.interpolate(
@@ -376,7 +381,7 @@ def calibrate_sigma_from_budget(
         "notes": "no privacy budget provided",
     }
     if args.epsilon is None:
-        if args.method != "no_noise":
+        if args.method != "Clean":
             raise ValueError(
                 f"Method '{args.method}' requires --epsilon (all noise scales are "
                 "calibrated from the privacy budget)."
@@ -413,11 +418,11 @@ def calibrate_sigma_from_budget(
         notes=f"epsilon-mode, radius_s={radius_s}, {sensitivity_note}",
     )
 
-    if args.method == "no_noise":
-        out["notes"] += " | no_noise ignores epsilon"
+    if args.method == "Clean":
+        out["notes"] += " | Clean ignores epsilon"
         return out
 
-    if args.method == "add_gauss":
+    if args.method == "Add-Gauss":
         out["sigma"] = privacy.analytic_gaussian_sigma(
             epsilon=epsilon,
             delta=delta,
@@ -458,7 +463,7 @@ def calibrate_sigma_from_budget(
             f"isotropic check: min_ratio={iso_check['min_ratio']:.2f}, "
             f"median_ratio={iso_check['median_ratio']:.2f}, "
             f"satisfied={iso_check['satisfied']}"
-            f" (sparsity={effective_sparsity}, correction=x{1.0/math.sqrt(effective_sparsity):.3f})"
+            f" (sparsity={effective_sparsity}, correction=x{1.0 / math.sqrt(effective_sparsity):.3f})"
         )
         if not iso_check["satisfied"]:
             warnings.warn(
@@ -560,7 +565,9 @@ def build_scheduler(args: argparse.Namespace, optimizer: torch.optim.Optimizer):
     main_scheduler = None
     if args.scheduler == "cosine":
         t_max = max(1, args.epochs - max(0, args.warmup_epochs))
-        main_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=t_max, eta_min=args.min_lr)
+        main_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=t_max, eta_min=args.min_lr
+        )
     elif args.scheduler != "none":
         raise ValueError(f"Unsupported scheduler: {args.scheduler}")
     warmup_epochs = max(0, int(args.warmup_epochs))
@@ -866,7 +873,7 @@ def build_summary_row(
     final_test_acc = float(final_metrics["final_test_acc"])
     clean_best = clean_baseline_best_acc
     clean_final = clean_baseline_final_acc
-    if cfg["method"] == "no_noise":
+    if cfg["method"] == "Clean":
         clean_best = best_test_acc
         clean_final = final_test_acc
     accuracy_drop_best = None if clean_best is None else float(clean_best - best_test_acc)
@@ -911,9 +918,9 @@ def build_summary_row(
 
 def _diagnostic_summary_columns(diag: dict[str, Any]) -> dict[str, Any]:
     """Flatten the per-run diagnostics dict into scalar summary columns."""
-    rel_final = (diag.get("relative_noise_final") or {})
-    rel_init = (diag.get("relative_noise_init") or {})
-    cdist = (diag.get("c_distribution") or {})
+    rel_final = diag.get("relative_noise_final") or {}
+    rel_init = diag.get("relative_noise_init") or {}
+    cdist = diag.get("c_distribution") or {}
     rel = rel_final.get("relative") or {}
     absn = rel_final.get("absolute") or {}
     rel_i = rel_init.get("relative") or {}
@@ -940,15 +947,11 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     if args.dataset is None or args.model is None or args.method is None:
         raise ValueError("dataset/model/method must be provided.")
     args.method = canonicalize_method_name(args.method)
-    args.sparsity_ignored = args.method == "add_gauss"
+    args.sparsity_ignored = args.method == "Add-Gauss"
     # In epsilon-mode the claimed L2 sensitivity (Delta <= 2s) only holds if
     # each input row is actually bounded to the privacy radius s; enable row
     # projection so every mechanism is held to the same, valid sensitivity.
-    if (
-        args.epsilon is not None
-        and args.method != "no_noise"
-        and not bool(args.project_input)
-    ):
+    if args.epsilon is not None and args.method != "Clean" and not bool(args.project_input):
         warnings.warn(
             "epsilon-mode needs inputs bounded to the privacy radius s for the "
             "L2 sensitivity (2s) to be valid; enabling row projection "
@@ -997,12 +1000,10 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     effective_sigma = float(calibration["sigma"])
     resize_after_obf = resolve_resize_after_obf(args.model)
     # Rows are projected to the same radius s that the calibration uses for
-    # sensitivity; the add_gauss clip radius equals it (idempotent after the
+    # sensitivity; the Add-Gauss clip radius equals it (idempotent after the
     # projection).
     projection_radius = (
-        float(args.privacy_radius_s)
-        if args.privacy_radius_s is not None
-        else float(radius_value)
+        float(args.privacy_radius_s) if args.privacy_radius_s is not None else float(radius_value)
     )
     classifier = build_model(
         model_name=args.model,
@@ -1068,7 +1069,9 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
             delta=args.delta if args.epsilon is not None else None,
         )
     run_dir = ensure_dir(run_root / run_name)
-    fixed_eval_batch = prepare_fixed_eval_batch(test_loader, args.distortion_batch_size, device=device)
+    fixed_eval_batch = prepare_fixed_eval_batch(
+        test_loader, args.distortion_batch_size, device=device
+    )
     is_stochastic = isinstance(model.obfuscator, AddGaussObfuscator)
     distortion_samples = args.distortion_samples if is_stochastic else 1
     w_metrics_epoch0 = matrix_metrics(
@@ -1085,7 +1088,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     # First-round per-dim noise for the iterated multiplicative mechanism,
     # captured on the initial W0 before training moves it.
     rel_noise_init = None
-    if diagnostics_enabled and args.method == "dp_mult":
+    if diagnostics_enabled and args.method == "DP-Mult-Adapt":
         rel_noise_init = compute_relative_noise_stats(model, fixed_eval_batch)
     epoch_rows: list[dict[str, Any]] = []
     best_test_acc = -1.0
@@ -1095,7 +1098,9 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         f"{args.dataset}/{args.model}/{args.method} "
         f"s={effective_sigma:g} sp={args.sparsity:g} seed={args.seed}"
     )
-    epoch_iter = tqdm(range(1, args.epochs + 1), desc=progress_desc, leave=False, disable=not bool(args.progress))
+    epoch_iter = tqdm(
+        range(1, args.epochs + 1), desc=progress_desc, leave=False, disable=not bool(args.progress)
+    )
     for epoch in epoch_iter:
         train_loss, train_acc = train_one_epoch(
             model=model,
@@ -1171,14 +1176,16 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     )
     realized_f_final = None
     if args.method in MULTIPLICATIVE_METHODS and dpmult_sigma_X_diag is not None:
-        if args.method == "static_mult" and effective_sigma == 0.0:
+        if args.method == "DP-Mult" and effective_sigma == 0.0:
             realized_f_final = float(dpmult_sigma_X_diag.clamp(min=0.0).min().sqrt().item())
         else:
             realized_f_final = privacy.compute_f_of_W(
                 model.obfuscator.get_weight_matrix(), dpmult_sigma_X_diag
             )
     final_row = epoch_rows[-1]
-    w_fro_delta_from_init = abs(float(w_metrics_final["w_fro_norm_diff"]) - float(w_metrics_epoch0["w_fro_norm_diff"]))
+    w_fro_delta_from_init = abs(
+        float(w_metrics_final["w_fro_norm_diff"]) - float(w_metrics_epoch0["w_fro_norm_diff"])
+    )
     final_metrics = {
         "dataset": args.dataset,
         "model": args.model,
@@ -1218,13 +1225,14 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         if rel_noise_init is not None:
             diagnostics["relative_noise_init"] = rel_noise_init
         # Iterated multiplicative mechanism: check the trained C = W - I.
-        if args.method == "dp_mult":
+        if args.method == "DP-Mult-Adapt":
             effective_sparsity = float(args.sparsity) if args.sparsity > 0 else 1.0
             diagnostics["c_distribution"] = compute_c_distribution_stats(
                 model,
                 radius_s=float(projection_radius),
                 delta=calibration.get("delta") or float(args.delta),
-                l2_sensitivity=calibration.get("l2_sensitivity") or (2.0 * float(projection_radius)),
+                l2_sensitivity=calibration.get("l2_sensitivity")
+                or (2.0 * float(projection_radius)),
                 sparsity=effective_sparsity,
                 calibrated_sigma=effective_sigma,
             )
@@ -1257,7 +1265,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     write_epoch_metrics(run_dir / "epoch_metrics.csv", epoch_rows)
     clean_best = args.clean_baseline_best_acc
     clean_final = args.clean_baseline_final_acc
-    if args.method == "no_noise":
+    if args.method == "Clean":
         clean_best = best_test_acc
         clean_final = final_row["test_acc"]
     summary_row = build_summary_row(
@@ -1270,9 +1278,9 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     final_metrics["accuracy_drop_best"] = summary_row["accuracy_drop_best"]
     final_metrics["clean_baseline_final_acc"] = summary_row["clean_baseline_final_acc"]
     final_metrics["accuracy_drop_final"] = summary_row["accuracy_drop_final"]
-    if args.method == "static_mult":
+    if args.method == "DP-Mult":
         final_metrics["fixed_w_unchanged"] = w_fro_delta_from_init <= 1e-12
-    if isinstance(model.obfuscator, DPMultObfuscator):
+    if isinstance(model.obfuscator, DPMultAdaptObfuscator):
         final_metrics["adaptive_w_changed"] = w_fro_delta_from_init > 0.0
     save_json(run_dir / "final_metrics.json", final_metrics)
     privacy_label = (

@@ -1,8 +1,10 @@
 """Explicit frozen-embedding release adapters for supplementary NLP runs."""
+
 import torch
 from torch import nn
 
-from dpmult.obfuscators import FlatDPMultObfuscator
+from dpmult.obfuscators import FlatDPMultAdaptObfuscator
+
 from .experimental_textcnn import ReleasedTextCNN
 
 
@@ -16,8 +18,9 @@ def project_embedding_sphere(x, radius):
     return torch.where(norms <= 1e-12, pole, projected).reshape_as(x)
 
 
-class EvaluationCachedFlatDPMult(FlatDPMultObfuscator):
+class EvaluationCachedFlatDPMultAdapt(FlatDPMultAdaptObfuscator):
     """Reuse CSR only while values are unchanged; training uses the original path."""
+
     def train(self, mode=True):
         if mode:
             self._eval_csr = None
@@ -27,7 +30,7 @@ class EvaluationCachedFlatDPMult(FlatDPMultObfuscator):
         if self.training:
             return super().forward(x)
         key = (self._delta_values._version, x.device, x.dtype)
-        if getattr(self, '_eval_key', None) != key or getattr(self, '_eval_csr', None) is None:
+        if getattr(self, "_eval_key", None) != key or getattr(self, "_eval_csr", None) is None:
             delta = self._get_delta().to(device=x.device, dtype=x.dtype)
             self._eval_csr = delta.t().coalesce().to_sparse_csr()
             self._eval_key = key
@@ -37,9 +40,11 @@ class EvaluationCachedFlatDPMult(FlatDPMultObfuscator):
 
 class ReleasedClassifier(nn.Module):
     """All heads consume a perturbation of the complete frozen embedding output."""
+
     def __init__(self, model_path, family, num_classes, seed=0):
         super().__init__()
         from transformers import AutoModel
+
         torch.manual_seed(seed)
         native = AutoModel.from_pretrained(model_path, local_files_only=True)
         self.family = family
@@ -48,11 +53,11 @@ class ReleasedClassifier(nn.Module):
             parameter.requires_grad_(False)
         self.hidden_size = native.config.hidden_size
         self.dropout = nn.Dropout(0.1)
-        if family == 'textcnn':
+        if family == "textcnn":
             self.encoder = ReleasedTextCNN(self.hidden_size, num_classes)
         else:
-            self.encoder = native.transformer if family == 'distilbert' else native.encoder
-            self.pooler = native.pooler if family == 'bert' else None
+            self.encoder = native.transformer if family == "distilbert" else native.encoder
+            self.pooler = native.pooler if family == "bert" else None
             self.classifier = nn.Linear(self.hidden_size, num_classes)
         self.obfuscator = None
         self.radius = 1.0
@@ -67,11 +72,15 @@ class ReleasedClassifier(nn.Module):
     def forward(self, input_ids, attention_mask):
         x = self.prepare_embedding(self.frozen_embedding(input_ids))
         y = self.obfuscator(x)
-        if self.family == 'textcnn':
+        if self.family == "textcnn":
             return self.encoder(y, attention_mask)
-        if self.family == 'distilbert':
-            hidden = self.encoder(x=y, attn_mask=attention_mask,
-                head_mask=[None] * len(self.encoder.layer), return_dict=False)[0]
+        if self.family == "distilbert":
+            hidden = self.encoder(
+                x=y,
+                attn_mask=attention_mask,
+                head_mask=[None] * len(self.encoder.layer),
+                return_dict=False,
+            )[0]
             pooled = hidden[:, 0]
         else:
             mask = (1.0 - attention_mask[:, None, None, :].to(y.dtype)) * torch.finfo(y.dtype).min

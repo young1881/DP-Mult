@@ -1,4 +1,5 @@
 """Small shared helpers: seeding, JSON I/O, row projection, run naming."""
+
 from __future__ import annotations
 
 import json

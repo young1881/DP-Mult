@@ -8,6 +8,7 @@ validation accuracies.
 Sequences are padded and truncated to a fixed `max_seq_length` (64 in the
 paper), which fixes the released dimension at p = max_seq_length * 768.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -94,7 +95,9 @@ def create_language_datasets(
     sentence_key, hf_path, hf_subset, eval_split = _TASK_CONFIG[dataset_key]
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
-    raw_datasets = hf_load_dataset(hf_path, hf_subset, cache_dir=cache_dir)
+    raw_datasets = hf_load_dataset(
+        hf_path, hf_subset, revision="bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c", cache_dir=cache_dir
+    )
 
     def tokenize_fn(examples):
         return tokenizer(

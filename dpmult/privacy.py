@@ -18,6 +18,7 @@ References:
   `compute_f_of_W` reports the per-coordinate margin as a drift diagnostic for
   a trained W.
 """
+
 from __future__ import annotations
 
 import math
@@ -220,7 +221,7 @@ def verify_isotropic_condition(
         fraction_above_threshold, threshold_ratio.
     """
     sparsity_val = max(1e-30, min(1.0, float(sparsity)))
-    mechanism_var = sigma_C ** 2 * radius_s ** 2 * sparsity_val
+    mechanism_var = sigma_C**2 * radius_s**2 * sparsity_val
     eta_sq = sigma_X_diag.detach().cpu().to(dtype=torch.float64)
     eta_sq = eta_sq.clamp(min=1e-30)
     max_residual_var = float(eta_sq.max().item())

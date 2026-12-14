@@ -12,6 +12,7 @@
 The obfuscator sits between the two, so the encoder's input is exactly what the
 untrusted side receives.
 """
+
 from __future__ import annotations
 
 import torch
@@ -103,9 +104,7 @@ class BertEncoderWithHead(nn.Module):
         if attention_mask is not None:
             # 0/1 padding mask -> additive (-inf / 0) mask of shape (B, 1, 1, L)
             extended_mask = attention_mask[:, None, None, :]
-            extended_mask = (
-                (1.0 - extended_mask.float()) * torch.finfo(hidden_states.dtype).min
-            )
+            extended_mask = (1.0 - extended_mask.float()) * torch.finfo(hidden_states.dtype).min
         else:
             extended_mask = None
 
@@ -125,7 +124,5 @@ def split_encoder_params_for_optimizer(
     """
     head_params = [p for p in encoder.classifier.parameters() if p.requires_grad]
     head_ids = {id(p) for p in head_params}
-    backbone_params = [
-        p for p in encoder.parameters() if p.requires_grad and id(p) not in head_ids
-    ]
+    backbone_params = [p for p in encoder.parameters() if p.requires_grad and id(p) not in head_ids]
     return {"backbone": backbone_params, "head": head_params}

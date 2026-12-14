@@ -17,6 +17,7 @@ Any option left unset falls through to the task's own default (see
 `dpmult.language.loop.LANGUAGE_TRAIN_DEFAULTS`), which is what keeps the two
 tasks' differing defaults -- epochs, batch size, optimizer -- intact.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -24,21 +25,41 @@ import json
 import sys
 from typing import Any
 
+from dpmult.obfuscators import PAPER_METHODS, canonicalize_method_name
+
 VISION_DATASETS = ("cifar10", "cifar100", "eurosat")
 LANGUAGE_DATASETS = ("sst2",)
 
 # Options that only exist for one task. Passing one of these with a dataset from
 # the other task is an error.
 VISION_ONLY = (
-    "augment", "cond_max_dim", "cudnn_benchmark", "data_root",
-    "distortion_batch_size", "download", "lr_cls", "lr_head", "min_lr",
-    "momentum", "nesterov", "normalize", "save_checkpoint", "split_seed",
-    "test_batch_size", "train_ratio", "vit_pretrained", "warmup_epochs",
+    "augment",
+    "cond_max_dim",
+    "cudnn_benchmark",
+    "data_root",
+    "distortion_batch_size",
+    "download",
+    "lr_cls",
+    "lr_head",
+    "min_lr",
+    "momentum",
+    "nesterov",
+    "normalize",
+    "save_checkpoint",
+    "split_seed",
+    "test_batch_size",
+    "train_ratio",
+    "vit_pretrained",
+    "warmup_epochs",
     "warmup_start_factor",
 )
 LANGUAGE_ONLY = (
-    "dropout", "eval_batch_size", "max_grad_norm", "max_seq_length",
-    "tokenizer_model", "warmup_ratio",
+    "dropout",
+    "eval_batch_size",
+    "max_grad_norm",
+    "max_seq_length",
+    "tokenizer_model",
+    "warmup_ratio",
 )
 
 
@@ -69,18 +90,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     common = p.add_argument_group("common")
-    common.add_argument("--dataset", required=True,
-                        help="cifar10 | cifar100 | eurosat | sst2")
-    common.add_argument("--model", default=UNSET,
-                        help="resnet18 | vit_b16 (vision); bert_base (language)")
-    common.add_argument("--method", required=True,
-                        help="DP-Mult (static_mult) | DP-Mult-Adapt (dp_mult) | Add-Gauss | no_noise")
-    common.add_argument("--task", choices=("vision", "language"), default=UNSET,
-                        help="normally inferred from --dataset")
+    common.add_argument("--dataset", required=True, help="cifar10 | cifar100 | eurosat | sst2")
+    common.add_argument(
+        "--model", default=UNSET, help="resnet18 | vit_b16 (vision); bert_base (language)"
+    )
+    common.add_argument(
+        "--method", required=True, type=canonicalize_method_name, choices=PAPER_METHODS
+    )
+    common.add_argument(
+        "--task",
+        choices=("vision", "language"),
+        default=UNSET,
+        help="normally inferred from --dataset",
+    )
     common.add_argument("--epsilon", type=float, default=UNSET)
     common.add_argument("--delta", type=float, default=UNSET)
-    common.add_argument("--sparsity", type=float, default=UNSET,
-                        help="mask density rho in (0, 1]; ignored by add_gauss")
+    common.add_argument(
+        "--sparsity",
+        type=float,
+        default=UNSET,
+        help="mask density rho in (0, 1]; ignored by Add-Gauss",
+    )
     common.add_argument("--seed", type=int, default=UNSET)
     common.add_argument("--epochs", type=int, default=UNSET)
     common.add_argument("--batch-size", type=int, default=UNSET)
@@ -88,32 +118,27 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--optimizer", default=UNSET)
     common.add_argument("--scheduler", default=UNSET)
     common.add_argument("--lr-backbone", type=float, default=UNSET)
-    common.add_argument("--lr-obf", type=float, default=UNSET,
-                        help="step size for the enclave-side update of W")
+    common.add_argument(
+        "--lr-obf", type=float, default=UNSET, help="step size for the enclave-side update of W"
+    )
     common.add_argument("--weight-decay", type=float, default=UNSET)
     common.add_argument("--weight-decay-obf", type=float, default=UNSET)
     common.add_argument("--label-smoothing", type=float, default=UNSET)
-    common.add_argument("--radius-mode", default=UNSET,
-                        help="avg_norm | sqrt_dim | manual")
+    common.add_argument("--radius-mode", default=UNSET, help="avg_norm | sqrt_dim | manual")
     common.add_argument("--radius-value", type=float, default=UNSET)
     common.add_argument("--privacy-radius-s", type=float, default=UNSET)
-    common.add_argument("--project-input", dest="project_input",
-                        action="store_true", default=UNSET)
-    common.add_argument("--no-project-input", dest="project_input",
-                        action="store_false")
+    common.add_argument("--project-input", dest="project_input", action="store_true", default=UNSET)
+    common.add_argument("--no-project-input", dest="project_input", action="store_false")
     common.add_argument("--out-dir", default=UNSET)
     common.add_argument("--run-name", default=UNSET)
     common.add_argument("--device", default=UNSET)
     common.add_argument("--amp", action="store_true", default=UNSET)
     common.add_argument("--deterministic", action="store_true", default=UNSET)
-    common.add_argument("--no-diagnostics", dest="diagnostics",
-                        action="store_false", default=UNSET)
-    common.add_argument("--no-cache", dest="use_cache",
-                        action="store_false", default=UNSET)
+    common.add_argument("--no-diagnostics", dest="diagnostics", action="store_false", default=UNSET)
+    common.add_argument("--no-cache", dest="use_cache", action="store_false", default=UNSET)
     common.add_argument("--cache-dir", default=UNSET)
     common.add_argument("--distortion-samples", type=int, default=UNSET)
-    common.add_argument("--quiet", dest="progress", action="store_false",
-                        default=UNSET)
+    common.add_argument("--quiet", dest="progress", action="store_false", default=UNSET)
 
     vision = p.add_argument_group("vision only")
     vision.add_argument("--augment", default=UNSET, help="none | basic | randaugment")
@@ -121,19 +146,22 @@ def build_parser() -> argparse.ArgumentParser:
     vision.add_argument("--data-root", default=UNSET)
     vision.add_argument("--download", action="store_true", default=UNSET)
     vision.add_argument("--test-batch-size", type=int, default=UNSET)
-    vision.add_argument("--train-ratio", type=float, default=UNSET,
-                        help="EuroSAT train fraction (it ships unsplit)")
+    vision.add_argument(
+        "--train-ratio", type=float, default=UNSET, help="EuroSAT train fraction (it ships unsplit)"
+    )
     vision.add_argument("--split-seed", type=int, default=UNSET)
-    vision.add_argument("--lr-head", type=float, default=UNSET,
-                        help="ViT-B/16 classifier head rate")
+    vision.add_argument(
+        "--lr-head", type=float, default=UNSET, help="ViT-B/16 classifier head rate"
+    )
     vision.add_argument("--lr-cls", type=float, default=UNSET)
     vision.add_argument("--momentum", type=float, default=UNSET)
     vision.add_argument("--nesterov", action="store_true", default=UNSET)
     vision.add_argument("--min-lr", type=float, default=UNSET)
     vision.add_argument("--warmup-epochs", type=int, default=UNSET)
     vision.add_argument("--warmup-start-factor", type=float, default=UNSET)
-    vision.add_argument("--no-vit-pretrained", dest="vit_pretrained",
-                        action="store_false", default=UNSET)
+    vision.add_argument(
+        "--no-vit-pretrained", dest="vit_pretrained", action="store_false", default=UNSET
+    )
     vision.add_argument("--save-checkpoint", action="store_true", default=UNSET)
     vision.add_argument("--cudnn-benchmark", action="store_true", default=UNSET)
     vision.add_argument("--cond-max-dim", type=int, default=UNSET)

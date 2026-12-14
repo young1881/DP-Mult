@@ -15,13 +15,12 @@ steps is deliberately NOT used: the multiplicative mechanisms draw W once and
 reuse it, so a per-step accountant would not describe them, and applying one to
 the additive baseline alone would make the comparison unfair.
 """
+
 from __future__ import annotations
 
 import argparse
 import csv
-import json
 import math
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -33,19 +32,17 @@ from torch import amp
 from dpmult import privacy
 from dpmult.cache import DiskCache
 from dpmult.language.data import create_language_dataloaders, get_language_spec
+from dpmult.language.extended import project_embedding_sphere
 from dpmult.language.models import BertEmbeddingLayer, BertEncoderWithHead
 from dpmult.metrics import AverageMeter, accuracy, relative_distortion
 from dpmult.obfuscators import (
-    AddGaussObfuscator,
-    FlatDPMultObfuscator,
     MULTIPLICATIVE_METHODS,
+    AddGaussObfuscator,
     build_flat_obfuscator,
     build_obfuscator,
     canonicalize_method_name,
 )
-from dpmult.language.extended import project_embedding_sphere
 from dpmult.utils import ensure_dir, make_run_name, save_json, set_seed
-
 
 LANGUAGE_TRAIN_DEFAULTS: dict[str, Any] = {
     "dataset": None,
@@ -169,9 +166,7 @@ def compute_avg_frobenius_norm(
             attention_mask = batch["attention_mask"].to(device, non_blocking=True)
             emb = embedding_layer(input_ids, attention_mask=attention_mask)
             flat = emb.reshape(emb.size(0), -1)
-            norms.extend(
-                torch.linalg.vector_norm(flat, ord=2, dim=-1).cpu().tolist()
-            )
+            norms.extend(torch.linalg.vector_norm(flat, ord=2, dim=-1).cpu().tolist())
     if not norms:
         raise RuntimeError("Train loader is empty when computing the radius.")
     return float(np.mean(norms))
@@ -194,7 +189,9 @@ def resolve_radius(
         return "sqrt_dim", math.sqrt(float(max_seq_length * hidden_size))
     if radius_mode == "avg_norm":
         return "avg_norm", compute_avg_frobenius_norm(
-            embedding_layer, train_loader, device,
+            embedding_layer,
+            train_loader,
+            device,
         )
     raise ValueError(f"Unsupported radius_mode: {radius_mode}")
 
@@ -266,17 +263,11 @@ def calibrate_sigma_from_budget(
         "notes": "no budget provided",
     }
     if args.epsilon is None:
-        raise ValueError(
-            "An (epsilon, delta) budget is required: --epsilon must be set."
-        )
+        raise ValueError("An (epsilon, delta) budget is required: --epsilon must be set.")
 
     epsilon = float(args.epsilon)
     delta = float(args.delta)
-    radius_s = (
-        float(args.privacy_radius_s)
-        if args.privacy_radius_s is not None
-        else float(radius)
-    )
+    radius_s = float(args.privacy_radius_s) if args.privacy_radius_s is not None else float(radius)
     l2_sens = 2.0 * radius_s  # worst-case diameter of the sphere
 
     out.update(
@@ -289,14 +280,16 @@ def calibrate_sigma_from_budget(
         notes=f"radius_s={radius_s}, sensitivity=2*s={l2_sens}",
     )
 
-    if args.method == "no_noise":
+    if args.method == "Clean":
         out["sigma"] = 0.0
-        out["notes"] += " | no_noise ignores the budget"
+        out["notes"] += " | Clean ignores the budget"
         return out
 
-    if args.method == "add_gauss":
+    if args.method == "Add-Gauss":
         out["sigma"] = privacy.analytic_gaussian_sigma(
-            epsilon=epsilon, delta=delta, l2_sensitivity=l2_sens,
+            epsilon=epsilon,
+            delta=delta,
+            l2_sensitivity=l2_sens,
         )
         out["notes"] += f" | analytic Gaussian sigma={out['sigma']:.6g}"
         return out
@@ -343,7 +336,7 @@ def build_optimizer(
 
     The embedding layer is frozen, so it contributes no group. Encoder, pooler
     and head share `lr_backbone`; the obfuscator's trainable entries (only
-    `dp_mult` has any) use `lr_obf`.
+    `DP-Mult-Adapt` has any) use `lr_obf`.
     """
     param_groups: list[dict[str, Any]] = []
 
@@ -418,7 +411,7 @@ def train_one_epoch(
             logits = model(input_ids, attention_mask)
             loss = criterion(logits, labels)
         scaler.scale(loss).backward()
-        # Gradient clipping matters most for add_gauss: fresh noise on every
+        # Gradient clipping matters most for Add-Gauss: fresh noise on every
         # forward pass inflates gradient variance, and without clipping the
         # optimizer diverges.
         if max_grad_norm > 0:
@@ -466,7 +459,7 @@ def evaluate_relative_distortion(
 ) -> tuple[float, float]:
     """Mean and std of ||y - x_tilde|| / ||x_tilde|| on a fixed batch.
 
-    Measured with the mechanism active, which for `add_gauss` means averaging
+    Measured with the mechanism active, which for `Add-Gauss` means averaging
     over `num_samples` fresh draws; the multiplicative mechanisms are
     deterministic, so their std is 0.
     """
@@ -492,7 +485,9 @@ def evaluate_relative_distortion(
 
 
 def prepare_fixed_eval_batch(
-    eval_loader, batch_size: int, device: torch.device,
+    eval_loader,
+    batch_size: int,
+    device: torch.device,
 ) -> dict[str, torch.Tensor]:
     batch = next(iter(eval_loader))
     return {
@@ -533,7 +528,9 @@ def compute_relative_noise_stats(
     was_training = model.training
     model.train()
     _, aux = model(
-        fixed_batch["input_ids"], fixed_batch["attention_mask"], return_aux=True,
+        fixed_batch["input_ids"],
+        fixed_batch["attention_mask"],
+        return_aux=True,
     )
     if not was_training:
         model.eval()
@@ -577,7 +574,7 @@ def compute_c_distribution_stats(
 ) -> dict[str, Any]:
     """Shape, scale and implied-epsilon checks on the deployed C = W - I.
 
-    The calibration is proved for i.i.d. Gaussian C, whereas `dp_mult` deploys a
+    The calibration is proved for i.i.d. Gaussian C, whereas `DP-Mult-Adapt` deploys a
     trained C. These three numbers say whether training pushed the mechanism out
     of the analyzed family: a normality test on the entries, the empirical std
     against the calibrated sigma_C, and the epsilon the observed std actually
@@ -591,7 +588,7 @@ def compute_c_distribution_stats(
     c = c_values.to(dtype=torch.float64)
     empirical_std = float(c.std(unbiased=False).item())
     out["empirical_std"] = empirical_std
-    out["empirical_var"] = empirical_std ** 2
+    out["empirical_var"] = empirical_std**2
     out["calibrated_sigma"] = float(calibrated_sigma)
     out["n_entries"] = int(c.numel())
 
@@ -714,7 +711,8 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     )
 
     embedding_layer = BertEmbeddingLayer(
-        model_name=args.tokenizer_model, cache_dir=args.cache_dir,
+        model_name=args.tokenizer_model,
+        cache_dir=args.cache_dir,
     ).to(device)
     encoder_with_head = BertEncoderWithHead(
         model_name=args.tokenizer_model,
@@ -735,9 +733,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     calibration = calibrate_sigma_from_budget(args=args, radius=radius_value)
     effective_sigma = float(calibration["sigma"])
     projection_radius = (
-        float(args.privacy_radius_s)
-        if args.privacy_radius_s is not None
-        else float(radius_value)
+        float(args.privacy_radius_s) if args.privacy_radius_s is not None else float(radius_value)
     )
 
     seq_len = int(args.max_seq_length)
@@ -786,9 +782,11 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     run_dir = ensure_dir(run_root / run_name)
 
     fixed_eval_batch = prepare_fixed_eval_batch(
-        eval_loader, batch_size=min(64, int(args.batch_size)), device=device,
+        eval_loader,
+        batch_size=min(64, int(args.batch_size)),
+        device=device,
     )
-    # add_gauss redraws its noise every forward pass; averaging several draws
+    # Add-Gauss redraws its noise every forward pass; averaging several draws
     # makes the reported distortion stable. The multiplicative mechanisms are
     # deterministic given W, so one sample suffices.
     is_stochastic = isinstance(model.obfuscator, AddGaussObfuscator)
@@ -797,7 +795,8 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     diagnostics: dict[str, Any] = {}
     if bool(args.diagnostics):
         diagnostics["relative_noise_init"] = compute_relative_noise_stats(
-            model, fixed_eval_batch,
+            model,
+            fixed_eval_batch,
         )
         if args.method in MULTIPLICATIVE_METHODS:
             diagnostics["calibration_report"] = calibration.get("calibration_report")
@@ -825,7 +824,9 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
             amp_enabled=amp_enabled,
         )
         distortion_mean, distortion_std = evaluate_relative_distortion(
-            model, fixed_eval_batch, distortion_samples,
+            model,
+            fixed_eval_batch,
+            distortion_samples,
         )
         best_test_acc = max(best_test_acc, test_acc)
         final_test_acc = test_acc
@@ -855,7 +856,8 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
 
     if bool(args.diagnostics):
         diagnostics["relative_noise_final"] = compute_relative_noise_stats(
-            model, fixed_eval_batch,
+            model,
+            fixed_eval_batch,
         )
         diagnostics["c_distribution"] = compute_c_distribution_stats(
             obfuscator=model.obfuscator,

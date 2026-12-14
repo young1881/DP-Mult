@@ -13,20 +13,21 @@ The package is organised as
 The task subpackages are not imported here: they pull in torchvision and
 transformers respectively, so importing `dpmult` stays cheap.
 """
+
 from __future__ import annotations
 
 from . import privacy
 from .cache import DiskCache, stable_hash
 from .metrics import AverageMeter, accuracy, matrix_metrics, relative_distortion
 from .obfuscators import (
-    AddGaussObfuscator,
-    DPMultObfuscator,
-    FlatDPMultObfuscator,
-    FlatStaticMultObfuscator,
     MULTIPLICATIVE_METHODS,
-    NoNoiseObfuscator,
     PAPER_METHODS,
-    StaticMultObfuscator,
+    AddGaussObfuscator,
+    DPMultAdaptObfuscator,
+    DPMultObfuscator,
+    FlatDPMultAdaptObfuscator,
+    FlatDPMultObfuscator,
+    NoNoiseObfuscator,
     build_obfuscator,
     canonicalize_method_name,
 )
@@ -42,14 +43,14 @@ from .utils import (
 __all__ = [
     "AddGaussObfuscator",
     "AverageMeter",
-    "DPMultObfuscator",
+    "DPMultAdaptObfuscator",
     "DiskCache",
+    "FlatDPMultAdaptObfuscator",
     "FlatDPMultObfuscator",
-    "FlatStaticMultObfuscator",
     "MULTIPLICATIVE_METHODS",
     "NoNoiseObfuscator",
     "PAPER_METHODS",
-    "StaticMultObfuscator",
+    "DPMultObfuscator",
     "accuracy",
     "build_obfuscator",
     "canonicalize_method_name",

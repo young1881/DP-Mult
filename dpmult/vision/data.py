@@ -11,6 +11,7 @@ statistics helpers and by the training loop rather than baked into the
 transform, so the same dataset object can be scanned under different
 normalizations while calibrating.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -63,7 +64,10 @@ def _normalize_augment_mode(augment: str) -> str:
 
 
 def _make_transform(
-    dataset_key: str, spec: DatasetSpec, is_train: bool, augment: str,
+    dataset_key: str,
+    spec: DatasetSpec,
+    is_train: bool,
+    augment: str,
 ) -> transforms.Compose:
     aug = _normalize_augment_mode(augment)
 
@@ -80,9 +84,7 @@ def _make_transform(
         return transforms.Compose([transforms.ToTensor()])
 
     # EuroSAT: 64x64 RGB tiles, resized to the common 32x32 release dimension.
-    return transforms.Compose(
-        [transforms.Resize((spec.height, spec.width)), transforms.ToTensor()]
-    )
+    return transforms.Compose([transforms.Resize((spec.height, spec.width)), transforms.ToTensor()])
 
 
 def _apply_channel_normalization(
@@ -100,7 +102,9 @@ def _apply_channel_normalization(
 
 
 def _random_train_test_split(
-    dataset: Dataset, train_ratio: float, split_seed: int,
+    dataset: Dataset,
+    train_ratio: float,
+    split_seed: int,
 ) -> tuple[Dataset, Dataset]:
     ratio = max(0.0, min(1.0, float(train_ratio)))
     total = len(dataset)
@@ -134,24 +138,40 @@ def create_datasets(
 
     if dataset_key == "cifar10":
         train_set = datasets.CIFAR10(
-            root=str(root), train=True, transform=train_transform, download=download,
+            root=str(root),
+            train=True,
+            transform=train_transform,
+            download=download,
         )
         test_set = datasets.CIFAR10(
-            root=str(root), train=False, transform=test_transform, download=download,
+            root=str(root),
+            train=False,
+            transform=test_transform,
+            download=download,
         )
     elif dataset_key == "cifar100":
         train_set = datasets.CIFAR100(
-            root=str(root), train=True, transform=train_transform, download=download,
+            root=str(root),
+            train=True,
+            transform=train_transform,
+            download=download,
         )
         test_set = datasets.CIFAR100(
-            root=str(root), train=False, transform=test_transform, download=download,
+            root=str(root),
+            train=False,
+            transform=test_transform,
+            download=download,
         )
     else:  # eurosat: one labelled folder, split here
         full_set = datasets.EuroSAT(
-            root=str(root), transform=train_transform, download=download,
+            root=str(root),
+            transform=train_transform,
+            download=download,
         )
         train_set, test_set = _random_train_test_split(
-            full_set, train_ratio=train_ratio, split_seed=split_seed,
+            full_set,
+            train_ratio=train_ratio,
+            split_seed=split_seed,
         )
     return train_set, test_set, spec
 

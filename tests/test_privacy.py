@@ -6,6 +6,7 @@ sensitivity, and the multiplicative calibration reproduces the sigma_C that the
 paper's runs actually used -- including the 1/sqrt(rho) sparse correction, which
 is what makes different densities meet the same budget.
 """
+
 from __future__ import annotations
 
 import math
@@ -20,7 +21,6 @@ from dpmult.privacy import (
     dpmult_isotropic_sigma,
     verify_isotropic_condition,
 )
-
 
 # --------------------------------------------------------------------------
 # Analytic Gaussian
@@ -50,7 +50,9 @@ def test_epsilon_from_sigma_inverts_sigma_from_epsilon(epsilon):
     delta, sens = 1e-5, 3.0
     sigma = analytic_gaussian_sigma(epsilon=epsilon, delta=delta, l2_sensitivity=sens)
     recovered = analytic_gaussian_epsilon_from_sigma(
-        sigma=sigma, delta=delta, l2_sensitivity=sens,
+        sigma=sigma,
+        delta=delta,
+        l2_sensitivity=sens,
     )
     assert recovered == pytest.approx(epsilon, rel=1e-3)
 
@@ -85,7 +87,11 @@ def test_invalid_arguments_are_rejected(kwargs):
 def test_dense_sigma_c_is_analytic_sigma_over_radius():
     eps, delta, s = 1000.0, 1e-5, 63.1
     sigma_C = dpmult_isotropic_sigma(
-        epsilon=eps, delta=delta, l2_sensitivity=2 * s, radius_s=s, sparsity=1.0,
+        epsilon=eps,
+        delta=delta,
+        l2_sensitivity=2 * s,
+        radius_s=s,
+        sparsity=1.0,
     )
     expected = analytic_gaussian_sigma(eps, delta, 2 * s) / s
     assert sigma_C == pytest.approx(expected, rel=1e-12)
@@ -111,7 +117,8 @@ def test_effective_noise_std_is_equal_across_densities(sparsity):
     sigma_C = dpmult_isotropic_sigma(eps, delta, 2 * s, s, sparsity=sparsity)
     effective = sigma_C * s * math.sqrt(sparsity)
     assert effective == pytest.approx(
-        analytic_gaussian_sigma(eps, delta, 2 * s), rel=1e-12,
+        analytic_gaussian_sigma(eps, delta, 2 * s),
+        rel=1e-12,
     )
 
 
@@ -148,7 +155,10 @@ def test_isotropic_check_flags_a_dominated_mechanism():
     """Large mechanism noise relative to the data residual: regime holds."""
     residual = torch.full((32,), 0.01)
     report = verify_isotropic_condition(
-        sigma_C=1.0, radius_s=10.0, sigma_X_diag=residual, threshold_ratio=10.0,
+        sigma_C=1.0,
+        radius_s=10.0,
+        sigma_X_diag=residual,
+        threshold_ratio=10.0,
     )
     assert report["satisfied"] is True
     assert report["min_ratio"] > 10.0
@@ -157,7 +167,10 @@ def test_isotropic_check_flags_a_dominated_mechanism():
 def test_isotropic_check_flags_a_violated_regime():
     residual = torch.full((32,), 100.0)
     report = verify_isotropic_condition(
-        sigma_C=1e-3, radius_s=1.0, sigma_X_diag=residual, threshold_ratio=10.0,
+        sigma_C=1e-3,
+        radius_s=1.0,
+        sigma_X_diag=residual,
+        threshold_ratio=10.0,
     )
     assert report["satisfied"] is False
 

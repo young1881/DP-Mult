@@ -9,15 +9,14 @@
 #
 # All methods train 6 epochs over the full grid (eps 100..15000); the
 # per-method tuned encoder learning rates are
-#   no_noise / add_gauss / static_mult : lr_backbone = 2e-5
-#   dp_mult                            : lr_backbone = 5e-6
-#                                        (its W is itself optimized)
+#   Clean / Add-Gauss / DP-Mult : lr_backbone = 2e-5
+#   DP-Mult-Adapt             : lr_backbone = 5e-6
 # hence the two sweep invocations below. Each writes into its own
 # ./results/nlp_sst2* experiment folder and is resumable per cell.
 #
 # NOTE on the eps=15000 multiplicative cells: the paper reports the best
 # accuracy within the first 6 epochs of runs whose LR schedule was laid out
-# over 12 epochs (see results_paper/ and the provenance package), so a rerun
+# over 12 epochs (see results_paper/README.md), so a rerun
 # with this native 6-epoch schedule may deviate by a little more than the
 # usual single-seed tolerance at that one budget.
 #
@@ -45,7 +44,7 @@ COMMON=(
 
 # Clean baseline, additive reference, and DP-Mult at lr_backbone=2e-5.
 python sweep.py "${COMMON[@]}" \
-  --methods no_noise Add-Gauss DP-Mult \
+  --methods Clean Add-Gauss DP-Mult \
   --lr-backbone 2e-5 \
   --experiment-name nlp_sst2_lr2e5 "$@"
 
@@ -53,4 +52,4 @@ python sweep.py "${COMMON[@]}" \
 python sweep.py "${COMMON[@]}" \
   --methods DP-Mult-Adapt \
   --lr-backbone 5e-6 \
-  --experiment-name nlp_sst2_dpmult_lr5e6 "$@"
+  --experiment-name nlp_sst2_adapt_lr5e6 "$@"

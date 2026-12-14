@@ -1,116 +1,55 @@
-# 恢复攻击实验协议
+# Recovery evaluations
 
-## 对象和冻结规则
+The evaluator simulates a release using frozen weights. Attack routines receive only the observations and auxiliary data defined below. A successful reconstruction measures leakage in that setting. Poor reconstruction does not establish a privacy guarantee.
 
-在 CIFAR-10 / ResNet-18 上，干净分类器和自适应机制均取第 150 轮的最终权重。
-固定矩阵可用初始化哈希验证，独立高斯噪声按配置生成。
-方法为 Add-Gauss、static_mult、dp_mult；epsilon 为 100、500、1000、2000、
-3000、5000；种子 0、1、2，共 54 个防御模型配置。固定 W 后，所有攻击在
-同一释放上比较。加性噪声每条记录独立采样，不虚构一个固定加性 W。
+## CIFAR-10
 
-恢复目标是进入混淆器前的向量。每张图经通道标准化后展平，将非零行投影到
-半径为训练集平均范数的球面。原图指标单独报告，投影
-自身损失不能算混淆器防护。多轮训练中 W 的变化攻击留作后续工作：现有
-最终检查点无法还原完整训练轨迹，不能凭空模拟成真实历史。
+Prepare the [ResNet-18 batch](vision.md). The evaluation covers three mechanisms, six budgets and three seeds. The clean scoring classifier and DP-Mult-Adapt use epoch 150. DP-Mult keeps its initial W. Add-Gauss generates independent noise from the recorded scale.
 
-## 威胁模型与隔离
+| Attacker knowledge | Procedure |
+| --- | --- |
+| Release only | Direct reconstruction and an identity-matrix reference |
+| Unpaired releases | Whitening using a public radius and an isotropy assumption, with 10% covariance shrinkage |
+| Releases and independent public inputs | Gaussian transport and sliced Wasserstein distribution matching |
+| Known pairs | Inverse ridge regression or forward matrix estimation followed by a pseudoinverse |
+| Evaluator only | Solve with the true W as an oracle check |
 
-1. **纯 Y**：敌手只有多条释放，记录直接把 Y 当作 X 的基线。
-   任意可逆 A 都满足 XW=(XA)(A^-1 W)，无先验不能唯一识别 X 和 W。
-   另做 Y-only whitening：假设 X 零均值、各向同性，用公开投影半径猜测
-   范数尺度，从多条 Y 的协方差估计一个 W 因子并反白化恢复；固定 10%
-   协方差收缩处理 n<d。该假设不一定适用于真实图像，也无法确定未知旋转，
-   因此它是明确写出结构假设的恢复尝试，不是唯一识别真实 W 的方法。
-2. **Y + 独立公开先验**：敌手额外获得来自同分布、但与观测记录完全不重合的
-   10,000 张公开训练图像。先做均值/协方差的 Gaussian OT 线性映射，再用
-   sliced-Wasserstein 分布匹配优化仿射逆映射。后者只按独立、无配对的验证
-   分布损失选择迭代；固定 300 步、学习率 1e-4。它是有公开先验的盲恢复，
-   不是无辅助信息的纯 Y 恢复。分布相似不代表恢复了每条真实记录。
-3. **已知配对**：披露 k=32、128、512、2048、4096 对 X/Y。k=0 对应前述
-   无配对基线，不伪装成可拟合的岭回归。逆映射岭回归在 k 内划分 80%/20%
-   选相对正则强度，然后用全部 k 对重拟合；不会暗中额外披露验证配对。
-   另外拟合正向 W，再用伪逆恢复，固定相对正则 1e-3、pinv rtol=1e-5。
-4. **Oracle**：评估器使用真实 W 求解逆映射，仅验证管线；单列，不算攻击。
+For each seed, the training partition supplies disjoint pools of 10,000 public images, 16,384 observations and 4,096 known pairs. The unpaired budgets are 512, 2,048, 8,192 and 16,384 observations. Pair budgets are 32, 128, 512, 2,048 and 4,096. The inverse fit selects its regularizer using only the disclosed pairs. Covariance alone leaves a rotation ambiguity.
 
-公开信息包括网络结构、归一化和投影规则。真实 W、模型初始化随机数、
-防御检查点、私有 X 和测试标签只在模拟/评估器内使用，不传给盲攻击函数。
-报告文件里的复现种子属于实验记录，不属于敌手输入。
-本实验尚未模拟标签、模型梯度或黑盒分类接口等额外攻击能力。
+The 2,000 evaluation images come from the independent official test set. Each normalized 32×32 RGB image is projected to its training radius before release. Report normalized squared error and cosine similarity on that representation. Report PSNR and SSIM separately against its displayed image and the raw original, with values clipped to [0, 1] for display. A separately trained clean classifier scores recovered images. Matrix error and held-out release prediction error measure a different goal from recovering an individual image. The first eight fixed examples are saved for each attack.
 
-## 数据拆分
+```bash
+export DPMULT_BATCH_DIR="$PWD/results/vision_multiseed"
+export DPMULT_DATA_DIR="$PWD/data"
+python scripts/recovery_batch.py --check-grid
+args=(--vision "$DPMULT_BATCH_DIR" --data "$DPMULT_DATA_DIR" --out results/recovery/image)
+python scripts/recovery_batch.py "${args[@]}" --pilot
+python scripts/recovery_batch.py "${args[@]}"
+python scripts/recovery_batch.py --summarize-only --out results/recovery/image
+```
 
-每个种子固定排列 CIFAR-10 官方训练集，取前 10,000 条作为公开先验，随后
-16,384 条仅作为 Y 观测，再取 4,096 条作为已知配对池。三个池不相交。
-盲攻击观察量 n=512、2048、8192、16384，池按前缀嵌套。公开先验中的 X
-可以按公开预处理变换，但绝不与任何观测 Y 配对。盲攻击的随机切分留出
-最多 256 条 Y 和公开样本作验证。调参不能使用官方测试目标。
+The 128-image pilot is excluded from aggregation. Each full run saves indices, protocol metadata, metrics and visual examples. Keep the vision checkpoints until the evaluation is complete.
 
-从 CIFAR-10 官方测试集固定抽 2,000 条作为所有种子共同的评估集合；
-短时试跑仅 128 条，不计入正式结果。保存全部原始索引，图中固定展示前
-8 条，不按视觉恢复质量挑选。训练图像可作为敌手的泄露配对，但恢复
-效果只在独立官方测试图像上评价。
+## SST-2
 
-## 指标与对照
+Use the [supplementary language batch](nlp_full_batch.md). This exploratory evaluation uses BERT, seed 0, epoch 6, the projected clean control and three mechanisms at ε = 1000. The multiplicative density is 0.1%. The public vocabulary, embedding layer, attention mask, positions and token types are available. The attacker compares candidate embeddings after LayerNorm by cosine similarity.
 
-- 投影后目标：平均每样本 ||Xhat-X||²/||X||²、余弦相似度。
-- 图像：固定反归一化并裁剪至 [0,1] 后，分别对投影目标和原图计算 PSNR、
-  11×11 Gaussian-window RGB SSIM。向量指标不裁剪，不按单图 min/max 调色。
-- 语义：独立 clean ResNet18 最终检查点对恢复图像的分类准确率；同时记录
-  投影干净输入的参考准确率。分类器只属于评估器。
-- 矩阵：正向配对估计或盲逆映射的伪逆与真实 W 的相对 Frobenius 误差、
-  独立样本释放预测相对误差。盲仿射映射的平移项可能吸收均值偏差，其
-  伪逆不自动等同于真实 W，因此输入恢复与矩阵恢复分开解读。
-- 基线：直接释放、只输出公开均值、投影干净输入、泄露真实 W，以及把
-  W 当作 I 的矩阵误差。所有种子给出原始结果、均值和样本标准差。
+The evaluation uses the 872 labelled validation sentences. Deduplicate tokenized training sequences and exclude sequences matching the evaluation set. Use disjoint pools of 4,096 unpaired observations and 4,096 known pairs. Compare direct decoding, coordinate-wise whitening and dual ridge regression with the same pair counts as the image study. Evaluate WordPiece top-1 and top-5 accuracy and exact agreement on the entire truncated sequence, excluding padding and special tokens. The single seed and budget limit the scope of the conclusions.
 
-固定矩阵的线性释放可能在足够配对下被学习；若发现可以恢复应如实报告。
-攻击失败只支持这些敌手知识、数据规模和具体算法下的经验结论。
-epsilon 是现有校准标签，不据此声称训练全轨迹具备 DP 保证。
+```bash
+python scripts/text_recovery.py --batch "$DPMULT_NLP_BATCH" \
+  --prep "$DPMULT_NLP_PREP" --out results/recovery/text
+```
 
-## 文本恢复
+## Combined queue on Linux
 
-使用 SST-2、BERT、种子 0、第 6 轮权重，比较干净输入及 ε=1000 下的三种扰动。
-乘性机制密度为 0.1%。公开分词器、注意力掩码和冻结嵌入层，使用带位置和
-类型嵌入的词表，经 LayerNorm 后按余弦相似度解码。评估集为官方验证集
-872 条记录。按截断后的词元序列去重并排除评估记录，再从训练集取两个独立池。
-
-- 直接解码释放值，另用 4096 条无配对 Y 估计逐坐标均值和标准差进行对角白化。
-- 已知配对池的前 32、128、512、2048、4096 条用于对偶岭回归，恢复整块表示。
-- 报告有效 WordPiece 的 Top-1、Top-5 和整条截断序列完全命中率。
-  排除填充与特殊词元。单种子结果用于探索，不能代表整个预算网格。
-
-## 自动执行
-
-在 Linux 上提供视觉批次的配置及初始化哈希、CIFAR-10 根目录和 NLP 目录。
-先做 CPU 预检，再启动等待进程。整个队列使用独立输出目录。
+Use this alternative when running both studies after language training. Set all four environment variables as above and in the language guide. Use a fresh output directory.
 
 ```bash
 args=(--batch "$DPMULT_NLP_BATCH" --prep "$DPMULT_NLP_PREP"
-      --vision "$DPMULT_BATCH_DIR" --data "$DPMULT_DATA_DIR" --out results/recovery)
+      --vision "$DPMULT_BATCH_DIR" --data "$DPMULT_DATA_DIR" --out results/followup)
 python scripts/recovery_queue.py "${args[@]}" --prepare
 python scripts/recovery_queue.py "${args[@]}"
 ```
 
-队列核验 198 份六轮球面投影结果后运行文本评估，按需重训缺失的干净分类器
-及自适应模型，再运行图像试跑和完整评估。重训使用原记录的半径和种子，
-重新训练的权重须与原始权重区分。文本阶段出错时仍执行独立的图像阶段。
-
-## 单独执行图像恢复
-
-运行 `scripts/recovery_batch.py --vision <视觉批次> --data <CIFAR目录>
---out <攻击输出目录> --wait-for <NLP status.json>`。
-等待过程只读状态，不导入 torch、不创建 CUDA 上下文。仅当 NLP 状态为
-completed 且 completed==total 时启动 GPU 工作。先自动做完整 3072 维的小
-样本试跑，验证成功才启动全量；试跑失败或正式单元失败即停止等待排查。
-每个正式单元最多 6 小时，全量最多 3 天，磁盘低于 3 GiB 时停止。
-正式输出存在则跳过，支持人工修复后重启。
-
-产物包括协议、数据索引、每个攻击的指标和固定样本图、单配置耗时/显存、
-三种子 aggregate.json、运行日志和带 SHA256 的 key_results.zip。
-现阶段时间只作待测项目：以自动短时试跑和首个完整配置实测估计全量时间。
-
-算法参考：
-- 岭回归：https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.Ridge.html
-- Gaussian OT：https://pythonot.github.io/user_guide.html
-
-这里用 PyTorch 实现相应运算，不引入 sklearn 或 POT 依赖。
+CPU preflight requires vision configs and initialization hashes. It verifies regenerated fixed matrices and lists missing clean or adaptive checkpoints in `plan.json`. The queue checks all 198 six-epoch language results before starting the text evaluation. If checkpoints are missing, it can retrain those vision configurations. Distinguish regenerated models from archived weights. It then runs the image pilot and evaluation. Inspect `status.json` and both result directories since an error in the text stage still allows the image evaluation to proceed.

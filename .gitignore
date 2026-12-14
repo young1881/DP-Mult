@@ -5,3 +5,13 @@ __pycache__/
 results/
 data/
 .venv/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+*.pt
+*.pth
+*.safetensors
+.env
+*.log
+.coverage

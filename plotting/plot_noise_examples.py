@@ -14,6 +14,7 @@ not an illustration of it.
 Images are shown in denormalized RGB clipped to [0, 1]; the clipping is display
 only and does not affect the released tensor.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -53,8 +54,9 @@ def to_hwc(img_chw: torch.Tensor) -> np.ndarray:
     return img_chw.permute(1, 2, 0).clamp(0.0, 1.0).numpy()
 
 
-def compute_radius_s(train_ds, mean: torch.Tensor, std: torch.Tensor,
-                     max_images: int = 2000) -> float:
+def compute_radius_s(
+    train_ds, mean: torch.Tensor, std: torch.Tensor, max_images: int = 2000
+) -> float:
     """Mean L2 norm after normalization: the `avg_norm` radius used in training."""
     norms: list[float] = []
     for idx in range(min(max_images, len(train_ds))):
@@ -73,20 +75,25 @@ def build_sparse_W(input_dim: int, sigma_C: float, sparsity: float, seed: int) -
 
 
 def render_figure(
-    dataset: str, sparsity: float, out_path: Path, data_root: str,
+    dataset: str,
+    sparsity: float,
+    out_path: Path,
+    data_root: str,
 ) -> None:
     set_seed(SEED)
     mean, std = get_norm(dataset)
     train_ds, test_ds, spec = create_datasets(
-        dataset=dataset, data_root=data_root, download=True, augment="none",
+        dataset=dataset,
+        data_root=data_root,
+        download=True,
+        augment="none",
     )
     input_dim = spec.input_dim
     radius_s = compute_radius_s(train_ds, mean, std)
     l2_sensitivity = 2.0 * radius_s
 
     print(
-        f"[{dataset}] p={input_dim} s={radius_s:.2f} "
-        f"Delta_2=2s={l2_sensitivity:.2f} rho={sparsity}"
+        f"[{dataset}] p={input_dim} s={radius_s:.2f} Delta_2=2s={l2_sensitivity:.2f} rho={sparsity}"
     )
 
     matrices: dict[int, torch.Tensor] = {}
@@ -103,7 +110,9 @@ def render_figure(
 
     n_cols = 1 + len(EPSILONS)
     fig, axes = plt.subplots(
-        NUM_IMAGES, n_cols, figsize=(1.7 * n_cols, 1.7 * NUM_IMAGES),
+        NUM_IMAGES,
+        n_cols,
+        figsize=(1.7 * n_cols, 1.7 * NUM_IMAGES),
     )
     for row in range(NUM_IMAGES):
         image, _ = test_ds[row]
@@ -138,8 +147,9 @@ def render_figure(
 def main() -> None:
     here = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--datasets", nargs="+", default=["cifar10"],
-                        choices=["cifar10", "cifar100", "eurosat"])
+    parser.add_argument(
+        "--datasets", nargs="+", default=["cifar10"], choices=["cifar10", "cifar100", "eurosat"]
+    )
     parser.add_argument("--sparsities", nargs="+", type=float, default=[1.0])
     parser.add_argument("--data-root", default="./data")
     parser.add_argument("--out-dir", default=str(here.parent / "figures"))

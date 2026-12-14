@@ -12,6 +12,7 @@ threshold ``target_f`` does. This cache memoizes them keyed by a descriptor of
 their inputs, so a sweep over many budgets pays the cost once and then just
 looks up the table. Values must be JSON-serializable (floats / lists).
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -63,9 +64,7 @@ class DiskCache:
             json.dump({"key": key, "value": value}, f)
         tmp.replace(path)  # atomic on the same filesystem
 
-    def get_or_compute(
-        self, kind: str, key: Any, compute: Callable[[], Any]
-    ) -> tuple[Any, bool]:
+    def get_or_compute(self, kind: str, key: Any, compute: Callable[[], Any]) -> tuple[Any, bool]:
         """Return (value, hit). On miss, run ``compute``, store, and return it."""
         cached = self.get(kind, key)
         if cached is not None:

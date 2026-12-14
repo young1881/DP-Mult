@@ -3,22 +3,23 @@
 The assertions that matter for the paper's claims are the invariants, not the
 numbers: every mechanism must perturb at evaluation time as well as at training
 time, the multiplicative ones must apply the same W in both modes, and only
-`dp_mult` may expose trainable parameters.
+`DP-Mult-Adapt` may expose trainable parameters.
 """
+
 from __future__ import annotations
 
 import pytest
 import torch
 
 from dpmult.obfuscators import (
-    AddGaussObfuscator,
-    DPMultObfuscator,
-    FlatDPMultObfuscator,
-    FlatStaticMultObfuscator,
     MULTIPLICATIVE_METHODS,
-    NoNoiseObfuscator,
     PAPER_METHODS,
-    StaticMultObfuscator,
+    AddGaussObfuscator,
+    DPMultAdaptObfuscator,
+    DPMultObfuscator,
+    FlatDPMultAdaptObfuscator,
+    FlatDPMultObfuscator,
+    NoNoiseObfuscator,
     build_flat_obfuscator,
     build_obfuscator,
     canonicalize_method_name,
@@ -26,26 +27,31 @@ from dpmult.obfuscators import (
     max_norm_clip_rows,
 )
 
-
 # --------------------------------------------------------------------------
 # Naming and dispatch
 # --------------------------------------------------------------------------
 
 
 def test_paper_methods_are_exactly_the_four_reported():
-    assert PAPER_METHODS == ("no_noise", "add_gauss", "static_mult", "dp_mult")
+    assert PAPER_METHODS == ("Clean", "Add-Gauss", "DP-Mult", "DP-Mult-Adapt")
 
 
 def test_multiplicative_methods_are_the_w_mechanisms():
-    assert MULTIPLICATIVE_METHODS == {"static_mult", "dp_mult"}
+    assert MULTIPLICATIVE_METHODS == {"DP-Mult", "DP-Mult-Adapt"}
 
 
-@pytest.mark.parametrize("raw,key", [
-    ("DP-Mult", "static_mult"), (" dp-mult ", "static_mult"),
-    ("DP-Mult-Adapt", "dp_mult"), ("dp_mult_adapt", "dp_mult"),
-    ("Add-Gauss", "add_gauss"), ("DP_MULT", "dp_mult"),
-    *[(name, name) for name in PAPER_METHODS],
-])
+@pytest.mark.parametrize(
+    "raw,key",
+    [
+        ("DP-Mult", "DP-Mult"),
+        (" dp-mult ", "DP-Mult"),
+        ("DP-Mult-Adapt", "DP-Mult-Adapt"),
+        ("dp-mult-adapt", "DP-Mult-Adapt"),
+        ("Add-Gauss", "Add-Gauss"),
+        ("clean", "Clean"),
+        *[(name, name) for name in PAPER_METHODS],
+    ],
+)
 def test_paper_names_and_saved_keys(raw, key):
     assert canonicalize_method_name(raw) == key
     assert canonicalize_method_name(key) == key
@@ -53,8 +59,15 @@ def test_paper_names_and_saved_keys(raw, key):
 
 @pytest.mark.parametrize(
     "unsupported",
-    ["additive_gaussian", "additive_laplace", "multiplicative_fixed_w",
-     "gaussian", "mult", "", "dp-multiplicative"],
+    [
+        "additive_gaussian",
+        "additive_laplace",
+        "multiplicative_fixed_w",
+        "gaussian",
+        "mult",
+        "",
+        "dp-multiplicative",
+    ],
 )
 def test_unsupported_names_are_rejected_not_silently_aliased(unsupported):
     with pytest.raises(ValueError, match="Unsupported method"):
@@ -64,12 +77,10 @@ def test_unsupported_names_are_rejected_not_silently_aliased(unsupported):
 @pytest.mark.parametrize(
     "method,expected",
     [
-        ("no_noise", NoNoiseObfuscator),
-        ("add_gauss", AddGaussObfuscator),
-        ("static_mult", StaticMultObfuscator),
-        ("DP-Mult", StaticMultObfuscator),
-        ("DP-Mult-Adapt", DPMultObfuscator),
-        ("dp_mult", DPMultObfuscator),
+        ("Clean", NoNoiseObfuscator),
+        ("Add-Gauss", AddGaussObfuscator),
+        ("DP-Mult", DPMultObfuscator),
+        ("DP-Mult-Adapt", DPMultAdaptObfuscator),
     ],
 )
 def test_build_obfuscator_dispatch(method, expected):
@@ -81,7 +92,11 @@ def test_build_obfuscator_dispatch(method, expected):
 def test_build_flat_obfuscator_rejects_additive_methods():
     with pytest.raises(ValueError, match="not a flattened multiplicative"):
         build_flat_obfuscator(
-            method="add_gauss", seq_len=4, hidden_dim=8, sigma=0.1, sparsity=0.1,
+            method="Add-Gauss",
+            seq_len=4,
+            hidden_dim=8,
+            sigma=0.1,
+            sparsity=0.1,
         )
 
 
@@ -90,19 +105,23 @@ def test_build_flat_obfuscator_rejects_additive_methods():
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["add_gauss", "static_mult", "dp_mult"])
+@pytest.mark.parametrize("method", ["Add-Gauss", "DP-Mult", "DP-Mult-Adapt"])
 def test_every_mechanism_perturbs_in_eval_mode(method, unit_rows):
     """No mechanism may hand back a clean object at inference."""
     x = unit_rows(batch=8, dim=32, radius=5.0)
     ob = build_obfuscator(
-        method=method, input_dim=32, sigma=0.3, sparsity=1.0, clip_norm_c=5.0,
+        method=method,
+        input_dim=32,
+        sigma=0.3,
+        sparsity=1.0,
+        clip_norm_c=5.0,
     )
     ob.eval()
     y = ob(x)
     assert not torch.allclose(y, x, atol=1e-6), f"{method} is a no-op in eval mode"
 
 
-@pytest.mark.parametrize("method", ["static_mult", "dp_mult"])
+@pytest.mark.parametrize("method", ["DP-Mult", "DP-Mult-Adapt"])
 def test_multiplicative_release_is_identical_in_both_modes(method, unit_rows):
     """W is deterministic, so train and eval must produce the same release."""
     x = unit_rows(batch=8, dim=32, radius=5.0)
@@ -130,33 +149,32 @@ def test_no_noise_is_the_identity(unit_rows):
 
 
 # --------------------------------------------------------------------------
-# Trainability: only dp_mult adapts
+# Trainability: only DP-Mult-Adapt adapts
 # --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     "method,expect_params",
-    [("no_noise", False), ("add_gauss", False),
-     ("static_mult", False), ("dp_mult", True)],
+    [("Clean", False), ("Add-Gauss", False), ("DP-Mult", False), ("DP-Mult-Adapt", True)],
 )
-def test_only_dp_mult_has_trainable_parameters(method, expect_params):
+def test_only_adaptive_has_trainable_parameters(method, expect_params):
     ob = build_obfuscator(method=method, input_dim=8, sigma=0.1, sparsity=1.0)
     has_params = any(p.requires_grad for p in ob.parameters())
     assert has_params is expect_params
 
 
-def test_dp_mult_gradient_reaches_the_matrix(unit_rows):
+def test_adaptive_gradient_reaches_the_matrix(unit_rows):
     x = unit_rows(batch=4, dim=16, radius=3.0)
-    ob = DPMultObfuscator(input_dim=16, sigma=0.2, sparsity=1.0)
+    ob = DPMultAdaptObfuscator(input_dim=16, sigma=0.2, sparsity=1.0)
     ob(x).sum().backward()
     assert ob.V.grad is not None
     assert torch.isfinite(ob.V.grad).all()
 
 
-def test_dp_mult_training_never_changes_the_sparsity_pattern(unit_rows):
+def test_adaptive_training_never_changes_the_sparsity_pattern(unit_rows):
     """The mask is a buffer: training moves values, not the pattern."""
     x = unit_rows(batch=4, dim=16, radius=3.0)
-    ob = DPMultObfuscator(input_dim=16, sigma=0.2, sparsity=0.25)
+    ob = DPMultAdaptObfuscator(input_dim=16, sigma=0.2, sparsity=0.25)
     mask_before = ob.get_mask().clone()
     opt = torch.optim.SGD([ob.V], lr=0.5)
     for _ in range(3):
@@ -176,7 +194,7 @@ def test_dp_mult_training_never_changes_the_sparsity_pattern(unit_rows):
 
 
 def test_w_is_identity_plus_perturbation():
-    ob = StaticMultObfuscator(input_dim=16, sigma=0.1, sparsity=1.0)
+    ob = DPMultObfuscator(input_dim=16, sigma=0.1, sparsity=1.0)
     w = ob.get_weight_matrix()
     diag_excess = torch.diagonal(w) - 1.0
     # The diagonal is 1 plus a perturbation of the same scale as everything else,
@@ -185,7 +203,7 @@ def test_w_is_identity_plus_perturbation():
 
 
 def test_zero_sigma_leaves_w_at_the_identity():
-    ob = StaticMultObfuscator(input_dim=8, sigma=0.0, sparsity=1.0)
+    ob = DPMultObfuscator(input_dim=8, sigma=0.0, sparsity=1.0)
     torch.testing.assert_close(ob.get_weight_matrix(), torch.eye(8))
 
 
@@ -198,13 +216,13 @@ def test_create_sparse_mask_density_matches_request(sparsity):
 
 
 # --------------------------------------------------------------------------
-# Clipping (what bounds the sensitivity of add_gauss)
+# Clipping (what bounds the sensitivity of Add-Gauss)
 # --------------------------------------------------------------------------
 
 
 def test_clip_bounds_large_rows_and_leaves_small_ones():
-    big = torch.full((2, 9), 10.0)      # norm 30
-    small = torch.full((2, 9), 0.01)    # norm 0.03
+    big = torch.full((2, 9), 10.0)  # norm 30
+    small = torch.full((2, 9), 0.01)  # norm 0.03
     x = torch.cat([big, small], dim=0)
     clipped = max_norm_clip_rows(x, norm_c=5.0)
     norms = clipped.norm(dim=1)
@@ -226,15 +244,15 @@ def test_add_gauss_clips_before_adding_noise():
 
 def test_flat_mechanisms_preserve_the_token_block_shape():
     x = torch.randn(3, 4, 8)  # (batch, seq_len, hidden)
-    for cls in (FlatStaticMultObfuscator, FlatDPMultObfuscator):
+    for cls in (FlatDPMultObfuscator, FlatDPMultAdaptObfuscator):
         ob = cls(seq_len=4, hidden_dim=8, sigma=0.1, sparsity=0.5)
         assert ob(x).shape == x.shape
 
 
-def test_flat_dp_mult_matches_between_train_and_eval_paths():
+def test_flat_adaptive_matches_between_train_and_eval_paths():
     """The chunked autograd path and the CSR eval path must agree."""
     x = torch.randn(2, 4, 8)
-    ob = FlatDPMultObfuscator(seq_len=4, hidden_dim=8, sigma=0.2, sparsity=0.5)
+    ob = FlatDPMultAdaptObfuscator(seq_len=4, hidden_dim=8, sigma=0.2, sparsity=0.5)
     ob.train()
     y_train = ob(x)
     ob.eval()
@@ -242,9 +260,9 @@ def test_flat_dp_mult_matches_between_train_and_eval_paths():
     torch.testing.assert_close(y_train, y_eval, atol=1e-5, rtol=1e-4)
 
 
-def test_flat_dp_mult_gradient_flows_to_delta_values():
+def test_flat_adaptive_gradient_flows_to_delta_values():
     x = torch.randn(2, 4, 8)
-    ob = FlatDPMultObfuscator(seq_len=4, hidden_dim=8, sigma=0.2, sparsity=0.5)
+    ob = FlatDPMultAdaptObfuscator(seq_len=4, hidden_dim=8, sigma=0.2, sparsity=0.5)
     ob.train()
     ob(x).sum().backward()
     assert ob._delta_values.grad is not None
@@ -252,7 +270,7 @@ def test_flat_dp_mult_gradient_flows_to_delta_values():
 
 
 def test_flat_mask_stats_report_the_realized_density():
-    ob = FlatStaticMultObfuscator(seq_len=8, hidden_dim=8, sigma=0.1, sparsity=0.1)
+    ob = FlatDPMultObfuscator(seq_len=8, hidden_dim=8, sigma=0.1, sparsity=0.1)
     stats = ob.get_mask_stats()
     # Indices are sampled with replacement and then coalesced, so the realized
     # density is at most the requested one.

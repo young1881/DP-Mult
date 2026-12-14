@@ -6,6 +6,7 @@ ViT-B/16 comes pretrained from `timm` and expects 224x224, so the training loop
 bilinearly resizes the release after the mechanism has been applied -- the
 mechanism itself always acts on the 32x32 tensor (p = 3072).
 """
+
 from __future__ import annotations
 
 import torch
@@ -19,19 +20,32 @@ class CifarBasicBlock(nn.Module):
     def __init__(self, in_planes: int, planes: int, stride: int = 1):
         super().__init__()
         self.conv1 = nn.Conv2d(
-            in_planes, planes, kernel_size=3, stride=stride, padding=1, bias=False,
+            in_planes,
+            planes,
+            kernel_size=3,
+            stride=stride,
+            padding=1,
+            bias=False,
         )
         self.bn1 = nn.BatchNorm2d(planes)
         self.conv2 = nn.Conv2d(
-            planes, planes, kernel_size=3, stride=1, padding=1, bias=False,
+            planes,
+            planes,
+            kernel_size=3,
+            stride=1,
+            padding=1,
+            bias=False,
         )
         self.bn2 = nn.BatchNorm2d(planes)
 
         if stride != 1 or in_planes != (planes * self.expansion):
             self.shortcut = nn.Sequential(
                 nn.Conv2d(
-                    in_planes, planes * self.expansion,
-                    kernel_size=1, stride=stride, bias=False,
+                    in_planes,
+                    planes * self.expansion,
+                    kernel_size=1,
+                    stride=stride,
+                    bias=False,
                 ),
                 nn.BatchNorm2d(planes * self.expansion),
             )
@@ -59,7 +73,12 @@ class CifarResNet(nn.Module):
         self.in_planes = 64
 
         self.conv1 = nn.Conv2d(
-            in_channels, 64, kernel_size=3, stride=1, padding=1, bias=False,
+            in_channels,
+            64,
+            kernel_size=3,
+            stride=1,
+            padding=1,
+            bias=False,
         )
         self.bn1 = nn.BatchNorm2d(64)
         self.layer1 = self._make_layer(block, 64, num_blocks[0], stride=1)
@@ -69,7 +88,11 @@ class CifarResNet(nn.Module):
         self.linear = nn.Linear(512 * block.expansion, num_classes)
 
     def _make_layer(
-        self, block: type[CifarBasicBlock], planes: int, num_blocks: int, stride: int,
+        self,
+        block: type[CifarBasicBlock],
+        planes: int,
+        num_blocks: int,
+        stride: int,
     ) -> nn.Sequential:
         layers: list[nn.Module] = []
         strides = [stride] + [1] * (num_blocks - 1)
@@ -91,7 +114,10 @@ class CifarResNet(nn.Module):
 
 def cifar_resnet18(in_channels: int, num_classes: int) -> CifarResNet:
     return CifarResNet(
-        CifarBasicBlock, [2, 2, 2, 2], in_channels=in_channels, num_classes=num_classes,
+        CifarBasicBlock,
+        [2, 2, 2, 2],
+        in_channels=in_channels,
+        num_classes=num_classes,
     )
 
 
@@ -119,8 +145,7 @@ class ViTModel(nn.Module):
         head_params = [p for p in head_module.parameters() if p.requires_grad]
         head_param_ids = {id(p) for p in head_params}
         backbone_params = [
-            p for p in self.model.parameters()
-            if p.requires_grad and id(p) not in head_param_ids
+            p for p in self.model.parameters() if p.requires_grad and id(p) not in head_param_ids
         ]
         return backbone_params, head_params
 
@@ -136,9 +161,7 @@ def _normalize_model_name(model_name: str) -> str:
         "vitbasepatch16": "vit_b16",
     }
     if compact not in aliases:
-        raise ValueError(
-            f"Unsupported vision model '{model_name}'. Supported: resnet18, vit_b16"
-        )
+        raise ValueError(f"Unsupported vision model '{model_name}'. Supported: resnet18, vit_b16")
     return aliases[compact]
 
 
@@ -155,9 +178,7 @@ def _resolve_vit_timm_name(pretrained: bool = True) -> str:
     try:
         import timm
     except ImportError as exc:
-        raise ImportError(
-            "timm is required for vit_b16. Install it via: pip install timm"
-        ) from exc
+        raise ImportError("timm is required for vit_b16. Install it via: pip install timm") from exc
 
     preferred = [
         "vit_base_patch16_224.augreg_in21k_ft_in1k",
@@ -200,12 +221,12 @@ def build_model(
     try:
         import timm
     except ImportError as exc:
-        raise ImportError(
-            "timm is required for vit_b16. Install it via: pip install timm"
-        ) from exc
+        raise ImportError("timm is required for vit_b16. Install it via: pip install timm") from exc
     timm_name = _resolve_vit_timm_name(pretrained=vit_pretrained)
     timm_model = timm.create_model(
-        timm_name, pretrained=vit_pretrained, num_classes=num_classes,
+        timm_name,
+        pretrained=vit_pretrained,
+        num_classes=num_classes,
     )
     return ViTModel(model=timm_model, timm_name=timm_name)
 

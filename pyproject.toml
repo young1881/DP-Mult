@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dpmult"
-version = "1.0.0"
+version = "2.0.0"
 description = "Input-level differential privacy for outsourced training."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10,<3.13"
 license = {text = "MIT"}
 dependencies = [
     "torch==2.8.0",
@@ -17,9 +17,15 @@ dependencies = [
     "scipy==1.11.4",
     "matplotlib==3.9.4",
     "transformers==4.40.2",
-    "datasets==2.14.0",
-    "pyarrow==14.0.2",
-    "fsspec==2023.10.0",
+    "datasets==3.6.0",
+    "pyarrow==19.0.1",
+    "fsspec==2025.3.0",
+    "huggingface-hub==0.30.2",
+    "tokenizers==0.19.1",
+]
+
+[project.optional-dependencies]
+test = [
     "pytest==8.4.2",
 ]
 
