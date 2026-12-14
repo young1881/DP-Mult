@@ -24,8 +24,8 @@ Ten percent of official training data is a stratified validation set. No labelle
 test examples enter training or radius estimation. Validation is measured each
 epoch; the official evaluation split is evaluated only after the fixed sixth
 epoch. SST-2 uses its labelled official validation split for that final evaluation.
-The clean NLP reference is not clipped, matching the original code. Perturbed
-variants clip to an average training-embedding norm. Report final accuracy, sample
+Project each full padded embedding block to its training-derived radius, including
+the clean reference. The zero block maps to the fixed first-axis pole. Report final accuracy, sample
 standard deviation and completed seed count; do not merge partial groups into
 three-seed conclusions.
 
@@ -60,28 +60,15 @@ Use a detached service/session for the final command. The batch does not shut
 down the rented instance when it exits. All training subprocesses use offline
 model/data loading; no downloads are started by this command.
 
-High-density cells are gated by a bounded actual training/evaluation probe.
-Failed probes are retained as failures, not silently replaced by lower density
-or smaller batches. Normal attempts have a two-hour limit; 10% density attempts
-have a six-hour limit. At most two attempts are made. The batch stops after seven
-days or before starting a new cell if disk space is below 5 GiB. These are safety
-limits, not completion-time predictions; 10% density runtime must be measured.
+For single-GPU concurrency use `python scripts/nlp_sphere.py --jobs 3` in
+place of the serial controller. Use `--benchmark` to time 1¨C4 concurrent
+SST-2/BERT workers before choosing the number of jobs. Supply a separate
+output directory. To reuse calibrated radii, copy the matching six training
+JSONs into `radii/`. The optional `--original manifest.json` checks the grid.
 
-`status.json` records batch state and failed cells; `current.json` is updated every
-25 training batches. Each run keeps config, epoch metrics, final evaluation and
-resource measurements. The current run's epoch-boundary checkpoint includes
-model/optimizer/scheduler and Python/NumPy/Torch/DataLoader RNG states for retry.
-Successful cells are skipped on restart. Source, environment, cached tokenization
-and data revisions must stay unchanged for a meaningful resume.
-
-Numeric results for every successful run are retained. To fit on the instance's
-disk, final model weights are retained only for representative seed-0 clean and
-epsilon-1000 runs outside the density/rate stages. Optimizer checkpoints for
-successful runs are discarded. A single active checkpoint is reused for the next
-run. `summary.csv`, `aggregate.csv` and checksum-addressed result ZIPs under
-`downloads/` are refreshed after each cell. The archive excludes large model,
-tokenization and optimizer files; only four rolling ZIP snapshots are retained.
-
-Before interpreting IMDb as full long-document evaluation, inspect saved tokenizer
-truncation statistics. Length-64/128/256 resource probes are supplementary checks,
-not additional complete accuracy grids and not a new blockwise privacy mechanism.
+The parallel controller limits 10% density to one worker and 1% density,
+IMDb and TextCNN to two. It retries failures in isolation. Each configuration
+has its own progress file and epoch checkpoint. Successful runs keep final
+metrics. Seed-0 clean and epsilon-1000 runs outside the density and learning
+rate studies retain final weights. The ZIP excludes model and optimizer
+weights. Use `summary.csv` and `aggregate.csv` for final-epoch accuracy.

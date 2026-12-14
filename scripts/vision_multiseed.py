@@ -71,6 +71,8 @@ def worker(cell, epochs):
     run = ROOT/'runs'/cell['id']
     run.mkdir(parents=True, exist_ok=True)
     config = config_for(cell, epochs)
+    if 'training_radius' in cell:
+        config.update(radius_mode='manual',radius_value=cell['training_radius'])
     atomic_json(run/'requested_config.json', config)
     state = {'epoch': 0, 'cell':cell, 'start':time.time()}
     train_fn, eval_fn, build_fn = loop.train_one_epoch, loop.evaluate, loop.build_optimizer
@@ -103,7 +105,8 @@ def worker(cell, epochs):
                    elapsed_seconds=time.time()-state['start'], updated_at=time.time())
         with (run/'live_epochs.jsonl').open('a',encoding='utf-8') as f:
             f.write(json.dumps(row)+'\n')
-        atomic_json(ROOT/'current.json', dict(cell=cell, **row, epochs=epochs))
+        progress=run if 'training_radius' in cell else ROOT
+        atomic_json(progress/'current.json', dict(cell=cell, **row, epochs=epochs))
         if state['epoch'] % 25 == 0 or state['epoch']==epochs:
             target=run/'checkpoint_latest.pt'
             torch.save(dict(epoch=state['epoch'], config=config,

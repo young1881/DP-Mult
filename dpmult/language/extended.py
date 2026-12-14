@@ -2,8 +2,18 @@
 import torch
 from torch import nn
 
-from dpmult.obfuscators import FlatDPMultObfuscator, max_norm_clip_rows
+from dpmult.obfuscators import FlatDPMultObfuscator
 from .experimental_textcnn import ReleasedTextCNN
+
+
+def project_embedding_sphere(x, radius):
+    """Project one entire padded sequence per row, with a fixed pole for zero rows."""
+    flat = x.flatten(1)
+    norms = flat.norm(dim=1, keepdim=True)
+    projected = flat * (radius / norms.clamp_min(1e-12))
+    pole = torch.zeros_like(flat[:1])
+    pole[:, 0] = radius
+    return torch.where(norms <= 1e-12, pole, projected).reshape_as(x)
 
 
 class EvaluationCachedFlatDPMult(FlatDPMultObfuscator):
@@ -46,16 +56,16 @@ class ReleasedClassifier(nn.Module):
             self.classifier = nn.Linear(self.hidden_size, num_classes)
         self.obfuscator = None
         self.radius = 1.0
-        self.project_input = True
 
     def frozen_embedding(self, input_ids):
         with torch.no_grad():
             return self.embeddings(input_ids)
 
+    def prepare_embedding(self, x):
+        return project_embedding_sphere(x, self.radius)
+
     def forward(self, input_ids, attention_mask):
-        x = self.frozen_embedding(input_ids)
-        if self.project_input:
-            x = max_norm_clip_rows(x, self.radius)
+        x = self.prepare_embedding(self.frozen_embedding(input_ids))
         y = self.obfuscator(x)
         if self.family == 'textcnn':
             return self.encoder(y, attention_mask)

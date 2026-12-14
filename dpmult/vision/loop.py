@@ -489,7 +489,7 @@ def calibrate_sigma_from_budget(
 def resolve_normalize_mode(normalize: str, dataset: str, model_name: str) -> str:
     if normalize != "auto":
         return normalize
-    if is_vit_model_name(model_name):
+    if is_vit_model_name(model_name) or dataset.lower() == "eurosat":
         return "imagenet"
     if dataset.lower() in {"cifar10", "cifar100"}:
         return "cifar"

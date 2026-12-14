@@ -3,7 +3,7 @@
 # frozen embedding-layer output): Figure "language utility curves" and the
 # full numeric table.
 #
-# Accounting: delta = 1e-5, per-sentence Frobenius clip to s_F (average
+# Accounting: delta = 1e-5, per-sentence Frobenius projection to s_F (average
 # embedding norm, ~100.7 at seq_len=64), worst-case sensitivity
 # Delta_2 = 2 * s_F (~201.4), single-shot analytic Gaussian.
 #

@@ -2,11 +2,11 @@
 
 Pipeline (the paper's language setup):
 
-    token ids -> frozen BERT embeddings (enclave) -> Frobenius clip to radius
+    token ids -> frozen BERT embeddings (enclave) -> Frobenius projection to radius
     s_F -> obfuscator (release Y) -> 12-layer encoder + pooler + head (GPU)
 
 The released block Y is the only thing the untrusted side ever sees, at
-training and at test time alike. The clip is applied in both modes for the same
+training and at test time alike. The projection is applied in both modes for the same
 reason: the object crossing the boundary must be identical in the two phases.
 
 Mechanisms are calibrated from (epsilon, delta) with worst-case sensitivity
@@ -42,8 +42,8 @@ from dpmult.obfuscators import (
     build_flat_obfuscator,
     build_obfuscator,
     canonicalize_method_name,
-    max_norm_clip_rows,
 )
+from dpmult.language.extended import project_embedding_sphere
 from dpmult.utils import ensure_dir, make_run_name, save_json, set_seed
 
 
@@ -91,7 +91,7 @@ LANGUAGE_TRAIN_DEFAULTS: dict[str, Any] = {
 
 
 class ObfuscatedLanguageClassifier(nn.Module):
-    """Frozen embeddings -> clip -> obfuscator -> trainable encoder and head."""
+    """Frozen embeddings -> sphere -> obfuscator -> trainable encoder and head."""
 
     def __init__(
         self,
@@ -121,10 +121,7 @@ class ObfuscatedLanguageClassifier(nn.Module):
         with torch.no_grad():
             emb = self.embedding_layer(input_ids, attention_mask=attention_mask)
 
-        # Frobenius clip of the whole (seq_len x 768) block: this is what bounds
-        # the per-sentence sensitivity to 2 * s_F. Applied in both train and eval
-        # so the released object is the same in both.
-        x_tilde = max_norm_clip_rows(emb, norm_c=self.radius) if self.project_input else emb
+        x_tilde = project_embedding_sphere(emb, self.radius) if self.project_input else emb
 
         y = self.obfuscator(x_tilde)
         logits = self.encoder_with_head(y, attention_mask=attention_mask)
@@ -253,7 +250,7 @@ def calibrate_sigma_from_budget(
 ) -> dict[str, Any]:
     """Resolve the noise scale from (epsilon, delta) at Delta_2 = 2 * s_F.
 
-    Every mechanism is held to the same clip radius and the same worst-case
+    Every mechanism is held to the same projection radius and the same worst-case
     sensitivity, so the comparison across mechanisms is at equal privacy. The
     accounting is single-shot for all of them (see the module docstring).
     """
@@ -280,7 +277,7 @@ def calibrate_sigma_from_budget(
         if args.privacy_radius_s is not None
         else float(radius)
     )
-    l2_sens = 2.0 * radius_s  # worst-case diameter of the clipped ball
+    l2_sens = 2.0 * radius_s  # worst-case diameter of the sphere
 
     out.update(
         calibrated=True,
@@ -700,12 +697,6 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     if args.dataset is None or args.method is None:
         raise ValueError("dataset/method must be provided.")
     args.method = canonicalize_method_name(args.method)
-
-    # The clean baseline is NOT clipped: clipping the block to s_F with no noise
-    # still distorts the embedding geometry and collapses accuracy, which would
-    # understate the clean reference the other rows are measured against.
-    if args.method == "no_noise":
-        args.project_input = False
 
     set_seed(int(args.seed), deterministic=bool(args.deterministic))
     device = resolve_device(str(args.device))

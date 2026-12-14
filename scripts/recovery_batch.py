@@ -1,8 +1,8 @@
 """CIFAR-10 frozen-final-checkpoint recovery attacks; never trains a defender.
 
 Each worker builds releases privately, passes only permitted arrays to attacks,
-and evaluates on the independent official test set. --wait-for gates all CUDA
-work on successful completion of the existing NLP batch.
+and evaluates on the independent official test set. The optional --wait-for
+flag defers the batch until another experiment has completed.
 """
 import argparse
 import hashlib
@@ -38,7 +38,7 @@ def worker(args,cell,pilot=False):
     from torchvision.datasets import CIFAR10
     from dpmult.attacks.recovery import (paired_inverse,ridge_map,gaussian_transport,
         blind_distribution_map,reconstruction_metrics,image_metrics,y_only_whitening)
-    from dpmult.obfuscators import max_norm_clip_rows
+    from dpmult.utils import project_rows_l2
     from dpmult.vision.loop import normalization_tensors
     from dpmult.vision.models import build_model
     torch.set_num_threads(4)
@@ -48,13 +48,16 @@ def worker(args,cell,pilot=False):
     defender=args.vision/'runs'/cell['id']
     cfg=json.loads((defender/'config.json').read_text())
     checkpoint=defender/'checkpoint_final.pt'
-    state=torch.load(checkpoint,map_location='cpu',weights_only=False)
-    model_state=state['model_state_dict'];del state
+    if not cfg['project_input'] or any(cfg[k]!=cell[k] for k in ('method','seed','epsilon')):
+        raise ValueError(f'Incompatible defender: {defender}')
+    state={} if cell['method']=='add_gauss' else torch.load(checkpoint,map_location='cpu',weights_only=False)
+    origin=state.get('origin','fresh Gaussian noise' if not state else 'final checkpoint')
+    model_state=state.get('model_state_dict',{});del state
     radius=cfg['privacy_radius_s'];mean,std=normalization_tensors(cfg['resolved_normalize_mode'],3,device=device)
     mean=mean.view(1,3,1,1);std=std.view(1,3,1,1)
     def prepare(raw):
         x=((raw-mean)/std).flatten(1)
-        return max_norm_clip_rows(x,radius) if cfg['project_input'] else x
+        return project_rows_l2(x,radius)
     def images(x):return (x.reshape(-1,3,32,32)*std+mean).clamp(0,1)
     # The simulation/evaluation layer holds W; attack functions never receive it.
     if cell['method']=='static_mult':w=model_state['obfuscator.W'].to(device)
@@ -83,10 +86,13 @@ def worker(args,cell,pilot=False):
     del cs
     classifier.eval();labels=torch.tensor(np.array(test.targets)[eval_idx],device=device)
     rows=[];start=time.time()
-    save(run/'protocol.json',dict(cell=cell,defender_checkpoint=str(checkpoint),checkpoint_epoch=150,
+    save(run/'protocol.json',dict(cell=cell,defender_checkpoint=str(checkpoint) if w is not None else None,
+        origin=origin,checkpoint_epoch=150 if cell['method']=='dp_mult' else None,
         paired_k=[32,128,512,2048,4096],unpaired_n=[512,2048,8192,16384],
         normalization=cfg['resolved_normalize_mode'],radius=radius,
-        target='post-normalization post-projection input to obfuscator',
+        target='normalized input projected onto the L2 sphere',
+        preprocessing='project_rows_l2',norm_min=target.norm(dim=1).min().item(),
+        norm_max=target.norm(dim=1).max().item(),
         test_n=len(target),pilot=pilot))
     def evaluate(name,pred,threat,k=0,n=0,info=None,what=None):
         with torch.no_grad():
@@ -113,7 +119,7 @@ def worker(args,cell,pilot=False):
             for j in range(8):
                 for a,b in enumerate([original,images(target),reconstructed]):
                     axes[a,j].imshow(b[j].detach().cpu().permute(1,2,0).numpy());axes[a,j].axis('off')
-            fig.suptitle(name+' | original / projected target / recovered')
+            fig.suptitle(name+' | original / recovery target / recovered')
             fig.tight_layout();fig.savefig(run/(name+'.png'),dpi=120);plt.close(fig)
             rows.append(row);save(run/'metrics.json',rows)
             save(args.out/'current.json',dict(cell=cell,attack=name,updated_at=time.time()))
@@ -142,13 +148,13 @@ def worker(args,cell,pilot=False):
         b,c,info=blind_distribution_map(observed[:n],public,steps=5 if pilot else 300,seed=cell['seed'])
         evaluate(f'unpaired_distribution_n{n}',yt@b+c,'y_plus_independent_public_prior',n=n,info=info,
                  what=torch.linalg.pinv(b,rtol=1e-5) if w is not None else None)
-    save(run/'result.json',dict(cell=cell,rows=rows,wall_seconds=time.time()-start,
+    save(run/'result.json',dict(cell=cell,projection='sphere',rows=rows,wall_seconds=time.time()-start,
         peak_allocated_mib=torch.cuda.max_memory_allocated()/2**20))
 
 
-def bundle(out):
+def summarize(out):
     grouped={}
-    for p in (out/'runs').glob('*/result.json'):
+    for p in sorted((out/'runs').glob('*/result.json')):
         result=json.loads(p.read_text());cell=result['cell']
         for row in result['rows']:
             key=(cell['method'],cell['epsilon'],row['attack'])
@@ -161,7 +167,15 @@ def bundle(out):
                 values=[r[key] for r in rows]
                 stats[key]=dict(mean=statistics.mean(values),sample_std=statistics.stdev(values) if len(values)>1 else None)
         aggregates.append(dict(method=method,epsilon=epsilon,attack=attack,n_seeds=len(rows),metrics=stats))
+    if not aggregates:
+        raise ValueError(f"No recovery results in {out / 'runs'}")
     save(out/'aggregate.json',aggregates)
+    return len(aggregates)
+
+
+def bundle(out):
+    if any((out/'runs').glob('*/result.json')):
+        summarize(out)
     archive=out/'key_results.zip';tmp=out/'key_results.zip.tmp'
     with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
         for p in out.rglob('*'):
@@ -170,10 +184,17 @@ def bundle(out):
     save(out/'download_manifest.json',dict(file=archive.name,sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
 
 
+def pilot_cell():
+    return next(c for c in cells() if c['method']=='dp_mult' and c['epsilon']==1000)
+
+
 def controller(args):
     import fcntl
     args.out.mkdir(parents=True,exist_ok=True)
     lock=(args.out/'queue.lock').open('w');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    for result in (args.out/'runs').glob('*/result.json'):
+        if json.loads(result.read_text()).get('projection')!='sphere':
+            raise ValueError('Use a separate sphere output directory')
     state=dict(state='waiting_for_nlp',total=len(cells()),completed=0,failed=[],updated_at=time.time())
     save(args.out/'status.json',state)
     while args.wait_for:
@@ -191,7 +212,7 @@ def controller(args):
             try:return subprocess.run(command,stdout=f,stderr=subprocess.STDOUT,timeout=3600 if pilot else 21600).returncode
             except subprocess.TimeoutExpired:return 124
     state.update(state='pilot');save(args.out/'status.json',state)
-    trial=next(c for c in cells() if c['method']=='dp_mult' and c['epsilon']==1000)
+    trial=pilot_cell()
     if launch(trial,True):
         state.update(state='pilot_failed');save(args.out/'status.json',state);bundle(args.out);return
     state.update(state='running',started_at=time.time());save(args.out/'status.json',state)
@@ -211,11 +232,40 @@ def controller(args):
     save(args.out/'status.json',state);bundle(args.out)
 
 
-if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--vision',type=Path,required=True);p.add_argument('--data',type=Path,required=True)
-    p.add_argument('--out',type=Path,required=True);p.add_argument('--wait-for',type=Path)
-    p.add_argument('--cell');p.add_argument('--pilot',action='store_true')
-    args=p.parse_args()
-    if args.cell:worker(args,json.loads(args.cell),args.pilot)
-    else:controller(args)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--vision', type=Path, help='Vision batch root containing runs/')
+    parser.add_argument('--data', type=Path, help='CIFAR-10 root containing cifar-10-batches-py/')
+    parser.add_argument('--out', type=Path, help='Recovery experiment root')
+    parser.add_argument('--wait-for', type=Path, help='Optional prerequisite status.json for the full batch')
+    parser.add_argument('--cell', help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check-grid', action='store_true', help='Print the experiment grid without loading torch')
+    mode.add_argument('--summarize-only', action='store_true', help='Rebuild aggregate.json from existing runs')
+    mode.add_argument('--pilot', action='store_true', help='Run only the reduced recovery trial')
+    args = parser.parse_args(argv)
+    if args.check_grid:
+        plan = cells()
+        print(json.dumps(dict(total=len(plan), cells=plan), indent=2))
+        return
+    if not args.out:
+        parser.error('--out is required')
+    if args.summarize_only:
+        try:
+            count = summarize(args.out)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f'Wrote {count} recovery groups to {args.out / "aggregate.json"}')
+        return
+    if not args.vision or not args.data:
+        parser.error('recovery requires --vision and --data')
+    if args.cell or args.pilot:
+        if args.wait_for:
+            parser.error('--wait-for applies only to the full batch')
+        worker(args, json.loads(args.cell) if args.cell else pilot_cell(), args.pilot)
+        return
+    controller(args)
+
+
+if __name__ == '__main__':
+    main()

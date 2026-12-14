@@ -35,6 +35,7 @@ dpmult/               the package
   cache.py            disk cache for dataset scans (a sweep pays once)
   vision/             CIFAR-10/100 + EuroSAT: data, models, training loop
   language/           SST-2 + BERT split at the embedding layer
+  attacks/recovery.py paired inverse and forward fits, Y-only and unpaired recovery
 train.py              one run
 sweep.py              a grid, resumable per cell
 scripts/              sweep and evaluation entry points
@@ -134,8 +135,8 @@ run directory; these files are that table reduced to the reported quantities.
   studies below compare final accuracy by seed. The original SST-2 runs at
   ε = 15000 used the first six epochs of a twelve-epoch schedule for the
   multiplicative variants. A native six-epoch run may differ.
-- The original vision scripts project rows to radius s. Check each run's
-  preprocessing configuration before comparing against clipped inputs.
+- Project each normalized image or full embedding block to the training radius
+  before release. Both EuroSAT backbones use ImageNet channel statistics.
 - For a mask density ρ, the noise scale includes a factor of 1/√ρ.
   The paper's single-release analysis specifies the residual and covariance
   assumptions. New crops and fresh noise can create additional observations.
@@ -189,6 +190,42 @@ before starting a new cell when less than 4 GiB of disk space remains. The
 controller uses a Linux file lock to prevent duplicate batch launches.
 Prewarming the calibration cache is recommended for matched initialization;
 initial classifier and transformation hashes are recorded for auditing.
+
+### EuroSAT on ResNet-18
+
+Place the official `EuroSAT.zip` in `$DPMULT_EUROSAT_DIR` (default
+`results/eurosat`). Run `python scripts/eurosat_prepare.py` and then
+`python scripts/eurosat_batch.py` on Linux with CUDA. The 93 runs share
+the seed-42 split, ImageNet normalization and a training-derived radius.
+The launcher benchmarks one to four concurrent workers.
+
+### CIFAR-10 recovery attacks
+
+The [recovery batch](scripts/recovery_batch.py) evaluates the frozen epoch-150
+ResNet-18 checkpoints from the vision batch above. The [attack implementations](dpmult/attacks/recovery.py)
+include Y-only whitening, Gaussian transport, distribution matching, and
+known-pair regression. See the [protocol and metrics](docs/recovery_attacks.md)
+for the split, threat models and fixed-radius projection.
+
+```bash
+# Inspect all 54 configurations on CPU.
+python scripts/recovery_batch.py --check-grid
+# Reduced CUDA trial, using the default vision batch paths.
+python scripts/recovery_batch.py --vision results/vision_multiseed --data data --out results/recovery --pilot
+# Full Linux/CUDA batch, including its own trial.
+python scripts/recovery_batch.py --vision results/vision_multiseed --data data --out results/recovery
+# Recompute statistics from extracted runs without checkpoints or CUDA.
+python scripts/recovery_batch.py --summarize-only --out results/recovery
+```
+
+The 54 evaluations use three clean classifiers, 18 learned matrices,
+18 fixed matrices and 18 Gaussian configurations. Keep the final weights.
+The lightweight vision ZIP omits weights. For a CPU-only check of the
+recovery methods, run `python -m pytest -q tests/test_recovery.py`.
+
+For the 198-run parallel language study see [NLP setup](docs/nlp_full_batch.md).
+The [follow-up queue](docs/recovery_attacks.md) evaluates SST-2 token
+recovery and CIFAR-10 recovery after all language runs finish.
 
 ### CPU-only NLP asset preparation
 

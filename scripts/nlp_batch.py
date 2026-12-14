@@ -27,7 +27,7 @@ METHODS=['add_gauss','static_mult','dp_mult']
 
 def save(path,data):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    tmp=path.with_suffix(path.suffix+'.tmp')
+    tmp=path.with_suffix(path.suffix+f'.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(data,indent=2,default=str),encoding='utf-8');os.replace(tmp,path)
 
 def read(path,default=None):
@@ -80,11 +80,14 @@ def cache_data(cell,tokenizer):
     for split,data in mapping.items():
         tok=tokenizer(data[text],truncation=True,padding='max_length',max_length=cell['length'],return_tensors='pt')
         result[split]=dict(input_ids=tok['input_ids'],attention_mask=tok['attention_mask'],labels=torch.tensor(data['label']))
-    file.parent.mkdir(exist_ok=True,parents=True);torch.save(result,str(file)+'.tmp');os.replace(str(file)+'.tmp',file)
+    file.parent.mkdir(exist_ok=True,parents=True)
+    tmp=file.with_suffix(f'.{os.getpid()}.tmp')
+    torch.save(result,tmp);os.replace(tmp,file)
     return result
 
 def worker(cell,smoke=False,probe=False,*,external_release=None):
     worker_started=time.time()
+    cell=dict(cell,projection='sphere')
     os.environ['HF_HUB_OFFLINE']='1';os.environ['HF_DATASETS_OFFLINE']='1'
     os.environ['TOKENIZERS_PARALLELISM']='false'
     sys.path.insert(0,str(SOURCE))
@@ -104,8 +107,6 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
     assets=read(PREP/'prep_status.json')['assets'];asset=assets[asset_key]
     path=asset['path'];tokenizer=AutoTokenizer.from_pretrained(path,local_files_only=True)
     data=cache_data(cell,tokenizer)
-    if smoke or probe:
-        data={k:{field:t[:(64 if smoke else 128) if k=='train' else 32] for field,t in value.items()} for k,value in data.items()}
     run=ROOT/('validation' if smoke else 'probes' if probe else 'runs')/cell['id'];run.mkdir(parents=True,exist_ok=True)
     config=dict(cell,model_revision=asset['revision'],model_path=path,delta=1e-5,batch_size=32,
         max_grad_norm=1.0,lr_obf=1e-3,weight_decay=0.01,amp=False,
@@ -121,7 +122,11 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
     model.eval()
     # Radius is estimated on this training split only, under a fixed eval-mode embedding.
     radius_file=ROOT/'radii'/f"{cell['dataset']}_{cell['family']}_L{cell['length']}.json"
-    cached=read(radius_file) if not (smoke or probe) else None
+    cached=read(radius_file)
+    if cached and (cached['model_revision']!=asset['revision'] or
+                   cached['split']!='train' or not math.isfinite(cached['radius']) or cached['radius']<=0 or
+                   cached['n']!=len(read(PREP/(cell['dataset']+'_train_validation_indices.json'))['train'])):
+        raise ValueError(f'Invalid archived training radius: {radius_file}')
     if cached:radius=cached['radius']
     else:
         total=0.;count=0
@@ -129,7 +134,10 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
             x=model.frozen_embedding(batch['input_ids'].cuda())
             total+=x.flatten(1).norm(dim=1).sum().item();count+=x.shape[0]
         radius=total/count
-        if not (smoke or probe):save(radius_file,dict(radius=radius,n=count,split='train',model_revision=asset['revision']))
+        save(radius_file,dict(radius=radius,n=count,split='train',model_revision=asset['revision']))
+    if smoke or probe:
+        data={k:{field:t[:(64 if smoke else cell.get('probe_size',128)) if k=='train' else 32] for field,t in value.items()} for k,value in data.items()}
+        data['evaluation']=data['validation']
     method=cell['method'];rho=cell['density']
     sigma=0. if method=='no_noise' else analytic_gaussian_sigma(cell['epsilon'],1e-5,2*radius)
     with torch.random.fork_rng(devices=[]):
@@ -140,8 +148,8 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
             else:obf=build_flat_obfuscator(method,cell['length'],768,sigma,rho)
         elif external_release is not None:
             obf = external_release(cell['length']*768, sigma, radius)
-        else:obf=build_obfuscator(method,cell['length']*768,sigma,0.,clip_norm_c=radius)
-    model.obfuscator=obf.to('cuda');model.radius=radius;model.project_input=method!='no_noise' and external_release is None
+        else:obf=build_obfuscator(method,cell['length']*768,sigma,0.,clip_norm_c=float('inf'))
+    model.obfuscator=obf.to('cuda');model.radius=radius
     random.seed(seed+200000);np.random.seed(seed+200000);torch.manual_seed(seed+200000);torch.cuda.manual_seed_all(seed+300000)
     main=[p for name,p in model.named_parameters() if p.requires_grad and not name.startswith('obfuscator.')]
     groups=[dict(params=main,lr=cell['lr'],weight_decay=.01)]
@@ -156,14 +164,14 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
     if values is not None and values.numel():
         sample_indices=diagnostic_sample_indices(values.numel(),'cuda')
         sample_initial=values.detach()[sample_indices].clone()
-    checkpoint=ROOT/'active'/'checkpoint.pt';checkpoint.parent.mkdir(exist_ok=True)
+    checkpoint=ROOT/'active'/(cell['id']+'.pt');checkpoint.parent.mkdir(exist_ok=True)
     if checkpoint.exists() and not (smoke or probe):
         old=torch.load(checkpoint,map_location='cpu',weights_only=False)
         if old.get('cell_id')==cell['id']:
             model.load_state_dict(old['model']);opt.load_state_dict(old['optimizer']);scheduler.load_state_dict(old['scheduler'])
             for state in opt.state.values():
                 for key,value in state.items():
-                    if isinstance(value,torch.Tensor):state[key]=value.cuda()
+                    if isinstance(value,torch.Tensor) and key!='step':state[key]=value.cuda()
             start_epoch=old['epoch'];rows=old['rows'];elapsed_before=old['elapsed']
             generator.set_state(old['loader_rng']);random.setstate(old['python_rng']);np.random.set_state(old['numpy_rng'])
             torch.set_rng_state(old['torch_rng']);torch.cuda.set_rng_state_all(old['cuda_rng'])
@@ -177,6 +185,13 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
             loss+=criterion(logits,y).item()*len(y);correct+=(logits.argmax(-1)==y).sum().item();n+=len(y)
         return dict(loss=loss/n,accuracy=correct/n,n=n)
     setup_seconds=time.time()-worker_started
+    if probe and 'barrier' in cell:
+        barrier=Path(cell['barrier'])
+        torch.cuda.synchronize()
+        (barrier/cell['id']).touch()
+        while len(list(barrier.iterdir()))<cell['parallel']:
+            if time.time()-worker_started>120:raise TimeoutError('probe barrier')
+            time.sleep(.02)
     started=time.time();batch_seconds=[]
     for epoch in range(start_epoch,epochs):
         model.train();correct=0;loss_sum=0.;n=0;t=time.perf_counter()
@@ -189,7 +204,7 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
             opt.step();scheduler.step();correct+=(logits.argmax(-1)==y).sum().item();loss_sum+=loss.item()*len(y);n+=len(y)
             torch.cuda.synchronize();batch_seconds.append(time.perf_counter()-tick)
             if index%25==0 and not(smoke or probe):
-                save(ROOT/'current.json',dict(cell=cell,epoch=epoch+1,epochs=epochs,batch=index+1,batches=len(train),updated_at=time.time(),train_acc=correct/n))
+                save(run/'current.json',dict(cell=cell,epoch=epoch+1,epochs=epochs,batch=index+1,batches=len(train),updated_at=time.time(),train_acc=correct/n))
         train_time=time.perf_counter()-t;opt.zero_grad(set_to_none=True)
         t=time.perf_counter();val=evaluate('validation');validation_time=time.perf_counter()-t
         row=dict(epoch=epoch+1,train_acc=correct/n,train_loss=loss_sum/n,validation=val,
@@ -197,9 +212,10 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
         with torch.no_grad():
             batch=next(iter(loader('validation')))
             x=model.frozen_embedding(batch['input_ids'].cuda())
-            if model.project_input:
-                from dpmult.obfuscators import max_norm_clip_rows
-                x=max_norm_clip_rows(x,radius)
+            x=model.prepare_embedding(x)
+            norms=x.flatten(1).norm(dim=1)
+            torch.testing.assert_close(norms,torch.full_like(norms,radius),rtol=1e-5,atol=1e-6)
+            row.update(norm_min=norms.min().item(),norm_max=norms.max().item(),radius=radius)
             released=obf(x)
             row['relative_distortion']=float((released-x).norm()/x.norm().clamp_min(1e-12))
             if sample_indices is not None:
@@ -214,7 +230,7 @@ def worker(cell,smoke=False,probe=False,*,external_release=None):
             torch.save(state,str(checkpoint)+'.tmp');os.replace(str(checkpoint)+'.tmp',checkpoint);del state
     held=evaluate('evaluation')
     result=dict(cell=cell,config=config,radius=radius,sigma=sigma,rows=rows,final_evaluation=held,
-        wall_seconds=elapsed_before+time.time()-started,setup_seconds=setup_seconds,
+        started_at=started,wall_seconds=elapsed_before+time.time()-started,setup_seconds=setup_seconds,
         peak_allocated_mib=torch.cuda.max_memory_allocated()/2**20,peak_reserved_mib=torch.cuda.max_memory_reserved()/2**20,
         median_batch_seconds=statistics.median(batch_seconds[3:] or batch_seconds) if batch_seconds else None,
         samples={k:len(v['labels']) for k,v in data.items()},mask_density=obf.get_mask_stats().nonzero_ratio)
@@ -262,12 +278,12 @@ def controller():
     previous=read(ROOT/'status.json',{})
     status=dict(state='running',started_at=previous.get('started_at',time.time()),total=len(grid()),completed=0,failed=[],current=None)
     save(ROOT/'manifest.json',dict(cells=grid(),selection='fixed 6 epochs; validation from train; heldout evaluated only after final epoch',
-        notes=['Clean baseline is un-clipped, as in the original NLP implementation','No full-trajectory DP guarantee inferred from epsilon calibration labels',
+        notes=['Every mechanism projects the full embedding block to the training radius','No full-trajectory DP guarantee inferred from epsilon calibration labels',
                'All Transformer groups use lr=2e-5; CNN uses lr=1e-3 for every mechanism; alternative lr is a separately reported comparison',
                'Dataset splits and model revisions are fixed in the preparation manifest','Final model weights retained only for representative seed-0 runs; all numeric results retained']))
     save(ROOT/'status.json',status);bundle()
     for cell in grid():
-        if read(ROOT/'runs'/cell['id']/'result.json'):
+        if read(ROOT/'runs'/cell['id']/'result.json',{}).get('cell',{}).get('projection')=='sphere':
             status['completed']+=1;continue
         if time.time()-status['started_at']>7*86400:status['state']='time_limit';break
         if shutil.disk_usage(ROOT).free<5*2**30:status['state']='low_disk';break

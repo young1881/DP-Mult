@@ -1,8 +1,17 @@
 import pytest
 import torch
 
-from dpmult.language.extended import EvaluationCachedFlatDPMult
+from dpmult.language.extended import EvaluationCachedFlatDPMult, project_embedding_sphere
 from dpmult.obfuscators import FlatDPMultObfuscator
+
+
+def test_projection_one_radius_per_sequence_and_zero_pole():
+    x = torch.tensor([[[3., 0.], [0., 4.]], [[.3, 0.], [0., .4]], [[0., 0.], [0., 0.]]])
+    projected = project_embedding_sphere(x, 2.)
+    torch.testing.assert_close(projected.flatten(1).norm(dim=1), torch.full((3,), 2.))
+    torch.testing.assert_close(projected[0], x[0] * .4)
+    torch.testing.assert_close(projected[1], projected[0])
+    torch.testing.assert_close(projected[2].flatten(), torch.tensor([2., 0., 0., 0.]))
 
 
 def test_eval_cache_tracks_updates_and_preserves_training_gradients():
