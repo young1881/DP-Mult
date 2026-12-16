@@ -58,7 +58,8 @@ C_STATIC_DARK = "#982C2C"
 C_ADAPT_LIGHT = "#55B7E6"
 C_ADAPT_MID = "#2681B6"
 C_ADAPT_DARK = "#193E8F"
-C_CLEAN = "#000000"  # the no-noise ceiling: a thin black dash-dot rule, distinct from the grey Add-Gauss baseline
+# No-noise ceiling: thin black dash-dot rule, distinct from the grey Add-Gauss baseline.
+C_CLEAN = "#000000"
 CLEAN_STYLE = dict(color=C_CLEAN, linestyle=(0, (6, 2, 1, 2)), linewidth=0.9)
 CLEAN_LABEL = "Clean"
 

@@ -1,7 +1,6 @@
 """Cloud FP32 EuroSAT replication, using DP-Mult training and calibration functions."""
 
 import argparse
-import fcntl
 import json
 import math
 import os
@@ -18,10 +17,10 @@ from torch.utils.data import TensorDataset
 
 source = Path(__file__).resolve().parents[1]
 root = Path(os.environ.get("DPMULT_EUROSAT_DIR", source / "results/eurosat")).resolve()
-root.mkdir(parents=True, exist_ok=True)
-sys.path.insert(0, str(source))
-from dpmult.vision import loop
-from scripts.vision_multiseed import atomic_json as save
+if str(source) not in sys.path:
+    sys.path.insert(0, str(source))
+from dpmult.vision import loop  # noqa: E402
+from scripts.vision_multiseed import atomic_json as save  # noqa: E402
 
 
 def grid():
@@ -250,6 +249,8 @@ def worker(slot, bench):
         folder.mkdir(parents=True, exist_ok=True)
         with (folder / "lock").open("a") as lock:
             try:
+                import fcntl
+
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 continue
@@ -373,13 +374,16 @@ def controller():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", type=int)
     parser.add_argument("--bench", type=int, default=0)
     args = parser.parse_args()
+    root.mkdir(parents=True, exist_ok=True)
     if args.worker is not None:
         worker(args.worker, args.bench)
     else:
+        import fcntl
+
         with (root / "queue.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:

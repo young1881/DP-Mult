@@ -18,6 +18,7 @@ only and does not affect the released tensor.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -27,10 +28,14 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from dpmult import privacy
-from dpmult.obfuscators import create_sparse_mask
-from dpmult.utils import project_rows_l2, set_seed
-from dpmult.vision.data import create_datasets
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from dpmult import privacy  # noqa: E402
+from dpmult.obfuscators import create_sparse_mask  # noqa: E402
+from dpmult.utils import project_rows_l2, set_seed  # noqa: E402
+from dpmult.vision.data import create_datasets  # noqa: E402
 
 EPSILONS = [1000, 2000, 5000]
 DELTA = 1e-5

@@ -210,7 +210,9 @@ def worker(cell, smoke=False, probe=False, *, external_release=None):
         lr_obf=1e-3,
         weight_decay=0.01,
         amp=False,
-        evaluation_protocol="train-derived validation each epoch; official holdout only at fixed final epoch",
+        evaluation_protocol=(
+            "train-derived validation each epoch; official holdout only at fixed final epoch"
+        ),
         smoke=smoke,
         probe=probe,
         source_commit=read(ROOT / "provenance.json", {}).get("commit"),
@@ -580,13 +582,21 @@ def controller():
         ROOT / "manifest.json",
         dict(
             cells=[dict(c, projection="sphere") for c in grid()],
-            selection="fixed 6 epochs; validation from train; heldout evaluated only after final epoch",
+            selection=(
+                "fixed 6 epochs; validation from train; heldout evaluated only after final epoch"
+            ),
             notes=[
                 "Every mechanism projects the full embedding block to the training radius",
                 "No full-trajectory DP guarantee inferred from epsilon calibration labels",
-                "All Transformer groups use lr=2e-5; CNN uses lr=1e-3 for every mechanism; alternative lr is a separately reported comparison",
+                (
+                    "All Transformer groups use lr=2e-5; CNN uses lr=1e-3 for every mechanism; "
+                    "alternative lr is a separately reported comparison"
+                ),
                 "Dataset splits and model revisions are fixed in the preparation manifest",
-                "Final model weights retained only for representative seed-0 runs; all numeric results retained",
+                (
+                    "Final model weights retained only for representative seed-0 runs; "
+                    "all numeric results retained"
+                ),
             ],
         ),
     )

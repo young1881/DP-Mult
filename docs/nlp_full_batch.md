@@ -1,7 +1,7 @@
 # Full NLP supplementary batch
 
 The batch contains 198 fixed configurations (six epochs, seeds 0/1/2).
-It extends the input-release interface; it does not change the original CLI.
+It extends the input-perturbation interface; it does not change the original CLI.
 
 | Stage | Settings | Runs |
 |---|---|---:|

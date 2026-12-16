@@ -15,11 +15,13 @@ from scipy.special import expit
 from scipy.stats import binom
 from torchvision import datasets, transforms
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dpmult.privacy import analytic_gaussian_sigma
-from dpmult.vision import loop
-from dpmult.vision.models import build_model
-from scripts.input_baselines import DATA, OLD, OUT, ReleasedImages, piecewise, save
+SOURCE = Path(__file__).resolve().parents[1]
+if str(SOURCE) not in sys.path:
+    sys.path.insert(0, str(SOURCE))
+from dpmult.privacy import analytic_gaussian_sigma  # noqa: E402
+from dpmult.vision import loop  # noqa: E402
+from dpmult.vision.models import build_model  # noqa: E402
+from scripts.input_baselines import DATA, OLD, OUT, ReleasedImages, piecewise, save  # noqa: E402
 
 DIM = 3 * 32 * 32
 DELTA = 1e-5
@@ -145,9 +147,7 @@ def run(method, target, seed, trial, dest):
 
 
 def main():
-    import fcntl
-
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--worker", nargs=3, metavar=("METHOD", "EPSILON", "SEED"))
     args = parser.parse_args()
@@ -157,9 +157,11 @@ def main():
     if args.worker:
         method, target, seed = args.worker
         if method not in ("gaussian", "laplace", "dlldp"):
-            parser.error("unknown image release method")
+            parser.error("unknown image perturbation method")
         run(method, int(target), int(seed), args.trial, OUT / folder / f"{method}_{target}_s{seed}")
         return
+    import fcntl
+
     plan = [
         (m, e, s) for s in (0, 1, 2) for e in (1000, 5000) for m in ("gaussian", "laplace", "dlldp")
     ]

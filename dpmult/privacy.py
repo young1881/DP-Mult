@@ -1,4 +1,4 @@
-"""Noise calibration for the input-level release mechanisms.
+"""Noise calibration for the input-level perturbation mechanisms.
 
 All mechanisms in this artifact are calibrated as a SINGLE release: the enclave
 draws its noise (or its matrix W) once and reuses it, so there is no

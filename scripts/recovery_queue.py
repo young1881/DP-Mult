@@ -2,7 +2,6 @@
 
 import argparse
 import concurrent.futures
-import fcntl
 import json
 import os
 import subprocess
@@ -198,6 +197,8 @@ if __name__ == "__main__":
         "--prepare", action="store_true", help="CPU-only preflight and plan generation"
     )
     args = parser.parse_args()
+    import fcntl
+
     args.out.mkdir(parents=True, exist_ok=True)
     with (args.out / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

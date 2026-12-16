@@ -15,8 +15,9 @@ ROOT = Path(os.environ.get("VIT_BATCH_DIR", SOURCE / "results/vit_multiseed"))
 DATA = Path(os.environ.get("DPMULT_DATA_DIR", SOURCE / "data"))
 MODEL = "vit_base_patch16_224.augreg_in21k_ft_in1k"
 EPS = [100, 500, 1000, 2000, 3000, 5000]
-sys.path.insert(0, str(SOURCE))
-from scripts.vision_multiseed import atomic_json, read_json
+if str(SOURCE) not in sys.path:
+    sys.path.insert(0, str(SOURCE))
+from scripts.vision_multiseed import atomic_json, read_json  # noqa: E402
 
 
 def cells():
@@ -219,16 +220,17 @@ def summarize():
                     statistics.stdev(best) if len(best) > 1 else "",
                     statistics.mean(final),
                     statistics.stdev(final) if len(final) > 1 else "",
-                    "historical seed 0 plus current seeds 1 and 2; cross-batch descriptive statistics",
+                    (
+                        "historical seed 0 plus current seeds 1 and 2; "
+                        "cross-batch descriptive statistics"
+                    ),
                 ]
             )
     os.replace(ROOT / "aggregate.csv.tmp", ROOT / "aggregate.csv")
 
 
 def main():
-    import fcntl
-
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cell")
     p.add_argument("--smoke", action="store_true")
     a = p.parse_args()
@@ -236,6 +238,8 @@ def main():
     if a.cell:
         worker(json.loads(a.cell), a.smoke)
         return
+    import fcntl
+
     plan = cells()
     assert len(plan) == len({c["id"] for c in plan}) == 186
     atomic_json(

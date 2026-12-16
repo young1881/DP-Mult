@@ -1,7 +1,6 @@
 """Linux single-GPU sphere queue. Use a dedicated DPMULT_NLP_BATCH with archived radii."""
 
 import argparse
-import fcntl
 import json
 import os
 import subprocess
@@ -144,9 +143,12 @@ if __name__ == "__main__":
     parser.add_argument("--original", type=Path)
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--benchmark", action="store_true")
+    args = parser.parse_args()
     if "DPMULT_NLP_BATCH" not in os.environ:
         parser.error("set DPMULT_NLP_BATCH to a separate sphere directory")
+    import fcntl
+
     b.ROOT.mkdir(parents=True, exist_ok=True)
     with (b.ROOT / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sys.exit(run(parser.parse_args(), lock))
+        sys.exit(run(args, lock))

@@ -18,13 +18,14 @@ from pathlib import Path
 import torch
 
 SOURCE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SOURCE))
-from dpmult.obfuscators import AddGaussObfuscator
-from scripts import vision_multiseed as vision
+if str(SOURCE) not in sys.path:
+    sys.path.insert(0, str(SOURCE))
+from dpmult.obfuscators import AddGaussObfuscator  # noqa: E402
+from scripts import vision_multiseed as vision  # noqa: E402
 
-OUT = Path(os.environ["BASELINE_OUT"])
-OLD = Path(os.environ["BASELINE_VISION"])
-DATA = Path(os.environ["DPMULT_DATA_DIR"])
+OUT = Path(os.environ.get("BASELINE_OUT", SOURCE / "results/auxiliary"))
+OLD = Path(os.environ.get("BASELINE_VISION", SOURCE / "results/vision_multiseed"))
+DATA = Path(os.environ.get("DPMULT_DATA_DIR", SOURCE / "data"))
 
 
 def save(path, value):
@@ -260,7 +261,7 @@ def dp_forward(strength, seed, trial, ident):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", nargs=3)
     parser.add_argument("--trial", action="store_true")
     args = parser.parse_args()

@@ -275,10 +275,18 @@ def controller():
         dict(
             cells=cells(),
             config_example=config_for(cells()[1]),
-            primary_metric="final_test_acc at fixed 150 epochs; best_test_acc retained as descriptive only",
-            environment_note="Record the actual installed versions separately; do not assume original pinned versions",
+            primary_metric=(
+                "final_test_acc at fixed 150 epochs; best_test_acc retained as descriptive only"
+            ),
+            environment_note=(
+                "Record the actual installed versions separately; "
+                "do not assume original pinned versions"
+            ),
             clean_reference="Sphere-projected clean input, matching vision reproduce script",
-            resume_policy="Skip successfully completed cells; retry interrupted/failed cell from epoch 1, at most two attempts per invocation",
+            resume_policy=(
+                "Skip successfully completed cells; retry interrupted/failed cell from epoch 1, "
+                "at most two attempts per invocation"
+            ),
         ),
     )
     atomic_json(ROOT / "status.json", status)

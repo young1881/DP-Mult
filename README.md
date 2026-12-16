@@ -2,7 +2,7 @@
 
 **Differentially Private Outsourced Neural Network Training via Multiplicative Perturbation**
 
-DP-Mult applies a fixed random linear map to the input of a vision classifier or to a complete block of frozen language embeddings. This repository contains the release mechanisms, training loops, recovery evaluations and numerical tables. The experiments simulate the release boundary in software. They do not require a TEE or measure enclave performance.
+DP-Mult is a multiplicative mechanism that applies a single secret random linear map to the normalized input of a vision classifier or to a complete block of frozen language embeddings. This repository contains the input perturbation mechanisms, training loops, reconstruction evaluations, plotting scripts, and numerical tables accompanying the paper. The experiments simulate the enclave-to-GPU boundary in software; they do not require TEE hardware or measure enclave runtime.
 
 ## Start with the results
 
@@ -22,14 +22,14 @@ Expected output ends with `Validated 143 three-seed groups`. The [table guide](r
 
 Use the same labels in the CLI, output paths, CSV tables and plotting code.
 
-| Method | Release for one preprocessed row x | Across training steps |
+| Method | Perturbed output for one normalized row x | Across training steps |
 | --- | --- | --- |
-| `Clean` | x | Projected control |
-| `Add-Gauss` | x + z | Fresh Gaussian noise per release |
-| `DP-Mult` | xW | Draw W once and keep it fixed |
-| `DP-Mult-Adapt` | xW | Update the entries under a fixed mask |
+| `Clean` | x | Sphere-projected baseline (no noise) |
+| `Add-Gauss` | x + z | Fresh independent Gaussian noise per sample |
+| `DP-Mult` | xW | Main mechanism: draw W = I + mask ⊙ C once and keep it fixed |
+| `DP-Mult-Adapt` | xW | Exploratory variant: update nonzero entries of W under a fixed mask |
 
-[Release implementations](dpmult/obfuscators.py) · [Noise calibration](dpmult/privacy.py) · [Vision loop](dpmult/vision/loop.py) · [Language loop](dpmult/language/loop.py)
+[Perturbation mechanisms](dpmult/obfuscators.py) · [Noise calibration](dpmult/privacy.py) · [Vision loop](dpmult/vision/loop.py) · [Language loop](dpmult/language/loop.py)
 
 The classification protocols project each nonzero input onto a sphere of radius *s* estimated on training data. The CLI and plots use the raw budget ε. To report εχ, divide ε by the recorded sensitivity 2*s*. For example, ε = 1000 and *s* ≈ 63.08 give εχ ≈ 7.93. The flag `--sparsity` specifies the **retained density**. A value of 1 gives a dense matrix.
 
@@ -83,6 +83,19 @@ Sweeps keep a progress log under `results/<experiment>/`. Repeating a command re
 | Input perturbation baselines | [Baseline guide](docs/baselines.md) | Optional comparison scripts |
 
 Large checkpoints, downloaded datasets and live training state are excluded. The supplemental NLP and recovery studies are provided as protocols and code. The single-seed SST-2 table cannot substitute for their results.
+
+## Repository layout
+
+```text
+dpmult/          Core library: privacy calibration, perturbation mechanisms, vision & language loops, attacks
+train.py         Single-run CLI entry point (CIFAR-10/100, EuroSAT, SST-2)
+sweep.py         Resumable grid runner with per-cell progress logging
+plotting/        Scripts to regenerate utility curves and qualitative noise examples
+scripts/         Result validator, paper sweep launchers, multi-seed & recovery batch runners
+results_paper/   Archived single-seed and three-seed CSV tables validated by scripts/check_results.py
+docs/            Protocols for vision multi-seed, full NLP batch, recovery attacks, and baselines
+tests/           Unit and regression tests (CPU-runnable via pytest)
+```
 
 ## License
 

@@ -1,9 +1,9 @@
-"""DP-Mult: input-level differentially private release for outsourced training.
+"""DP-Mult: input-level differentially private perturbation for outsourced training.
 
 The package is organised as
 
     privacy.py      noise calibration (analytic Gaussian, isotropic sigma_C)
-    obfuscators.py  the four release mechanisms compared in the paper
+    obfuscators.py  the four input perturbation mechanisms compared in the paper
     utils.py        seeding, JSON I/O, row projection, run naming
     metrics.py      accuracy, relative distortion, matrix diagnostics
     cache.py        disk cache for dataset statistics and f(W) curves

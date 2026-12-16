@@ -1,4 +1,4 @@
-"""The four release mechanisms compared in the paper.
+"""The four input perturbation mechanisms compared in the paper.
 
 The formulas below use an input row after task-specific preprocessing.
 

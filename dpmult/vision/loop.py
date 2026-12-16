@@ -463,7 +463,8 @@ def calibrate_sigma_from_budget(
             f"isotropic check: min_ratio={iso_check['min_ratio']:.2f}, "
             f"median_ratio={iso_check['median_ratio']:.2f}, "
             f"satisfied={iso_check['satisfied']}"
-            f" (sparsity={effective_sparsity}, correction=x{1.0 / math.sqrt(effective_sparsity):.3f})"
+            f" (sparsity={effective_sparsity},"
+            f" correction=x{1.0 / math.sqrt(effective_sparsity):.3f})"
         )
         if not iso_check["satisfied"]:
             warnings.warn(
