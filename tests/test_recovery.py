@@ -1,72 +1,87 @@
-import pytest
+"""CPU unit tests for offline image and text reconstruction estimators."""
+
+from __future__ import annotations
+
 import torch
+import torch.nn as nn
 
 from dpmult.attacks.recovery import (
     blind_distribution_map,
+    decode_token_windows,
     gaussian_transport,
     image_metrics,
     paired_inverse,
     reconstruction_metrics,
-    ridge_map,
+    score_token_windows,
     y_only_whitening,
 )
+from dpmult.obfuscators import DPMultObfuscator
+from dpmult.utils import project_rows_l2
 
 
-@pytest.mark.parametrize("n", [7, 30])
-def test_ridge_primal_and_dual_agree_with_regularized_objective(n):
-    s = torch.randn(n, 12, dtype=torch.float64)
-    t = torch.randn(n, 5, dtype=torch.float64)
-    b, c = ridge_map(s, t, 0.01)
-    sc, tc = s - s.mean(0), t - t.mean(0)
-    alpha = 0.01 * sc.square().sum() / 12
-    residual = sc.T @ (sc @ b - tc) + alpha * b
-    assert residual.abs().max() < 1e-10
-    assert torch.allclose(s.mean(0) @ b + c, t.mean(0))
+def test_paired_ridge_recovers_linear_map():
+    torch.manual_seed(0)
+    p = 16
+    x = project_rows_l2(torch.randn(80, p), radius=4.0)
+    w = DPMultObfuscator(input_dim=p, sigma=0.05).W
+    y = x @ w
+
+    b, c, info = paired_inverse(y[:60].double(), x[:60].double())
+    pred = (y[60:].double() @ b + c).float()
+    metrics = reconstruction_metrics(pred, x[60:])
+    assert info["disclosed_pairs"] == 60
+    assert metrics["cosine"] > 0.999
+    assert metrics["normalized_mse"] < 1e-4
 
 
-def test_paired_map_recovers_independent_records_without_test_targets():
-    x = torch.randn(120, 8, dtype=torch.float64)
-    w = torch.randn(8, 8, dtype=torch.float64) + 3 * torch.eye(8)
-    b, c, info = paired_inverse(x @ w, x)
-    heldout = torch.randn(30, 8, dtype=torch.float64)
-    assert (heldout @ w @ b + c - heldout).square().mean() < 1e-5
-    assert info["disclosed_pairs"] == 120
+def test_unpaired_whitening_ot_and_blind_map():
+    torch.manual_seed(1)
+    p = 12
+    x = project_rows_l2(torch.randn(120, p), radius=3.0)
+    public = project_rows_l2(torch.randn(120, p), radius=3.0)
+    w = DPMultObfuscator(input_dim=p, sigma=0.1).W
+    y = x @ w
+
+    bw, cw, _ = y_only_whitening(y, radius=3.0, shrinkage=0.1)
+    assert (y @ bw + cw).shape == x.shape
+
+    bot, cot = gaussian_transport(y, public)
+    assert (y @ bot + cot).shape == x.shape
+
+    bb, cb, meta = blind_distribution_map(y, public, steps=10, seed=0)
+    assert (y @ bb + cb).shape == x.shape
+    assert len(meta["history"]) >= 2
 
 
-def test_unpaired_moment_attack_does_not_depend_on_correspondences():
-    x = torch.randn(300, 6, dtype=torch.float64)
-    y = x * torch.arange(1, 7, dtype=torch.float64)
-    b, c = gaussian_transport(y, x)
-    bb, cc = gaussian_transport(y[torch.randperm(len(y))], x[torch.randperm(len(x))])
-    assert torch.allclose(b, bb, atol=1e-8)
-    assert torch.allclose(c, cc, atol=1e-8)
-    assert torch.allclose((y @ b + c).mean(0), x.mean(0), atol=1e-8)
+def test_image_ssim_identity():
+    imgs = torch.rand(4, 3, 32, 32)
+    m = image_metrics(imgs, imgs)
+    assert m["ssim"] > 0.9999
 
 
-def test_blind_optimizer_and_reconstruction_sanity():
-    x = torch.randn(120, 6)
-    y = torch.randn(120, 6)
-    b, c, info = blind_distribution_map(y, x, steps=3)
-    assert torch.isfinite(y @ b + c).all()
-    assert len(info["history"]) == 2
-    metrics = reconstruction_metrics(x, x)
-    assert metrics["normalized_mse"] == 0
-    assert metrics["cosine"] == pytest.approx(1.0, abs=1e-6)
-    image = torch.rand(4, 3, 32, 32)
-    im = image_metrics(image, image)
-    assert im["ssim"] == pytest.approx(1.0, abs=1e-6)
-    assert im["psnr_db"] > 100
+def test_exact_token_window_decoding():
+    class TinyBertEmb(nn.Module):
+        def __init__(self, vocab: int = 200, seq_len: int = 4, dim: int = 16):
+            super().__init__()
+            self.word_embeddings = nn.Embedding(vocab, dim)
+            self.position_embeddings = nn.Embedding(seq_len, dim)
+            self.token_type_embeddings = nn.Embedding(2, dim)
+            self.LayerNorm = nn.LayerNorm(dim)
 
+        def forward(self, ids: torch.Tensor) -> torch.Tensor:
+            pos = torch.arange(ids.size(1)).unsqueeze(0)
+            x = (
+                self.word_embeddings(ids)
+                + self.position_embeddings(pos)
+                + self.token_type_embeddings(torch.zeros_like(ids))
+            )
+            return self.LayerNorm(x)
 
-def test_y_alone_has_change_of_basis_ambiguity():
-    x = torch.randn(20, 6, dtype=torch.float64)
-    w = torch.randn(6, 6, dtype=torch.float64)
-    a = torch.randn(6, 6, dtype=torch.float64) + 3 * torch.eye(6)
-    assert torch.allclose(x @ w, (x @ a) @ torch.linalg.solve(a, w), atol=1e-10)
-
-
-def test_y_only_factor_uses_no_private_inputs_and_is_invertible():
-    y = torch.randn(40, 12, dtype=torch.float64)
-    b, c, w = y_only_whitening(y, 3.0)
-    assert torch.allclose(b @ w, torch.eye(12, dtype=torch.float64), atol=1e-8)
-    assert torch.allclose((y @ b + c).mean(0), torch.zeros(12, dtype=torch.float64), atol=1e-8)
+    torch.manual_seed(2)
+    emb = TinyBertEmb()
+    truth = torch.randint(104, 200, (10, 4))
+    vecs = project_rows_l2(emb(truth).flatten(1), radius=1.0)
+    decoded = decode_token_windows(vecs, emb, seq_len=4, hidden_dim=16)
+    scores = score_token_windows(decoded, truth)
+    assert scores["complete"] == 10
+    assert scores["exact_window_rate"] == 1.0

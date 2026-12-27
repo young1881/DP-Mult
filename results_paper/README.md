@@ -1,33 +1,23 @@
-# Numerical tables
+# Archived Paper Results
 
-All accuracy columns are percentages. `best_test_acc` is the highest evaluation accuracy observed over training. `final_test_acc` is the last epoch. For SST-2 the public GLUE validation set supplies labels. Peak accuracy is a descriptive statistic and can be optimistic when the evaluation set is inspected repeatedly.
+This directory stores the exact per-seed numerical tables underlying Figures 2–3,
+Figure 5, Tables 1–2, and Section 6 of the paper. Every run uses the fixed dense
+`DP-Mult` matrix ($W = I_p + C$) compared against independently resampled
+`Add-Gauss` and the sphere-projected `Clean` baseline on the same sphere.
 
-## Seed 0
+## Files
 
-| CSV | Source | Rows |
-| --- | --- | ---: |
-| vision_resnet18.csv | CIFAR-10/100 sweeps plus the ImageNet-normalized EuroSAT replication | 113 |
-| vision_vit_b16.csv | ViT-B/16 sweeps on three datasets | 123 |
-| nlp_sst2.csv | BERT-base sweep at sequence length 64 | 50 |
+| File | Contents |
+| --- | --- |
+| `classification.csv` | 156 per-seed paired runs covering 52 model–dataset–budget settings (36 vision + 16 text, 3 seeds each): `Clean`, `Add-Gauss` (`add`), and fixed dense `DP-Mult` (`fixed`) final test accuracy (%). |
+| `calibration_audit.csv` | Exact single-record calibration audit per run: diameter budget `epsilon`, sphere radius `s`, diameter `2s`, and unit-distance budget `epsilon_chi = epsilon / (2s)`. |
+| `learning.csv` | Per-epoch trajectories at the middle operating point ($\sigma \approx 0.049$): test accuracy for CIFAR-10 / ResNet-18 ($\varepsilon_\chi = 7.9$) and EuroSAT / ResNet-18 ($\varepsilon_\chi = 12.3$), and validation accuracy for AG News / BERT-Tiny ($\varepsilon_\chi = 500$). |
+| `no_augmentation.csv` | CIFAR-10 / ResNet-18 control without random crops or horizontal flips (3 seeds at $\varepsilon_\chi = 7.9$ and $39.6$). |
+| `vision_recovery.csv` | Offline CIFAR-10 image reconstruction metrics at $\varepsilon_\chi = 7.9$ across 3 seeds (mean SSIM against original RGB and independent clean-projected ResNet-18 accuracy over 2,000 test images). |
+| `text_recovery.csv` | Offline AG News Tiny-12 exact 12-token window recovery counts out of 7,590 distinct test windows across 3 seeds (unpaired methods and known-pair ridge regression at $\varepsilon_\chi = 500$, plus direct cosine decoding across budgets). |
 
-The main plots read these three files. The vision sweep budgets are 100, 500, 1000, 1500, 2000, 2500, 3000 and 5000. The EuroSAT ResNet-18 replication covers the six budgets excluding 1500 and 2500. Compare backbones on shared budgets. The language budgets are 100, 500, 1000, 3000, 5000, 10000 and 15000. At 15000 the two multiplicative language variants used the first six epochs of a twelve-epoch schedule. The supplied native six-epoch run may differ.
+## Verification
 
-## Three-seed visual studies
-
-| CSV under `multiseed/` | Seeds | Rows |
-| --- | --- | ---: |
-| cifar10_resnet18.csv | Independent dense-matrix reruns, 0–2 | 57 |
-| eurosat_resnet18.csv | 0–2, both densities | 93 |
-| vit_b16.csv | Seed 0 from the sweep and new runs for seeds 1–2 | 279 |
-
-The EuroSAT ResNet-18 and ViT seed-0 measurements in these files also appear in the single-seed tables. Do not concatenate the two collections as independent samples. Historical ViT weights and software versions could not be fully verified. Its descriptive sample deviation includes between-batch differences.
-
-The six-budget comparison uses 10% and 100% density except for the CIFAR-10 ResNet-18 replication, which uses 100%. The Gaussian and clean controls are independent of density. An empty budget denotes the clean control. The statistics export uses zero for inapplicable budget and density fields. Standard deviations use the sample denominator n−1 and are in percentage points.
-
-## Check the tables
-
-```bash
-python scripts/check_results.py --out results/seed_statistics.csv
-```
-
-For example, in the CIFAR-10 ResNet-18 replication at ε = 100, the three Add-Gauss final accuracies average 28.94%. The standard deviation is 0.36 percentage points. The checker validates consistency and coverage. Reproducing the measurements themselves requires training.
+Run `python scripts/verify_results.py` from the repository root to validate every
+calibration identity, seed count, paired difference, and summary table reported
+in the paper.

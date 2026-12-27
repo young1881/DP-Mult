@@ -1,128 +1,201 @@
-"""BERT split at the embedding layer, mirroring the trust boundary.
+"""Text classifier backends for the six ESORICS paper language settings.
 
-    BertEmbeddingLayer   inside the enclave: the frozen embedding lookup that
-                         produces the (seq_len x 768) token block. Frozen both
-                         because the enclave does no backward pass and because
-                         a trainable lookup would leak through its gradients.
+Supported tasks (Section 6.1 and Appendix B):
 
-    BertEncoderWithHead  on the untrusted GPU: the 12 encoder layers, the
-                         pooler, and the classification head. Fully trainable,
-                         and it only ever sees the released (noised) block.
+    ag_tiny12    AG News, 12x128 frozen BERT-Tiny window  (p = 1,536), BERT-Tiny encoder
+    ag_mini12    AG News, 12x256 frozen BERT-Mini window  (p = 3,072), BERT-Mini encoder
+    ag_cnn12     AG News, 12x128 frozen BERT-Tiny window  (p = 1,536), TextCNN (widths 3,4,5)
+    ag_dan       AG News, full-document BERT-base average (p =   768), 2x256 DAN
+    imdb_tiny24  IMDb,    24x128 frozen BERT-Tiny window  (p = 3,072), BERT-Tiny encoder
+    imdb_dan     IMDb,    full-document BERT-base average (p =   768), 2x256 DAN
 
-The obfuscator sits between the two, so the encoder's input is exactly what the
-untrusted side receives.
+Each backend receives a sphere-projected release y (radius s = 1) and applies
+an internal sqrt(p) input scale before the downstream network layers.
 """
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
+from typing import Optional
+
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
-class BertEmbeddingLayer(nn.Module):
-    """BERT's embedding layer only (word + position + token_type, LayerNorm, dropout).
+@dataclass(frozen=True)
+class TextTaskSpec:
+    name: str
+    dataset: str          # "ag_news" | "imdb"
+    frontend: str         # "window" | "full_doc"
+    architecture: str     # "tiny" | "mini" | "textcnn" | "dan"
+    embedding_model: str  # Hugging Face model ID for frozen enclave embeddings
+    seq_len: int          # T (12, 24, or 1 for DAN)
+    hidden_dim: int       # d (128, 256, or 768)
+    num_classes: int      # 4 for AG News, 2 for IMDb
+    default_lr: float     # 2e-5 for Transformers, 1e-3 for TextCNN & DAN
 
-    Always frozen: this stands for the enclave-side lookup.
-    Output shape: (batch, seq_len, 768).
-    """
+    @property
+    def input_dim(self) -> int:
+        return self.seq_len * self.hidden_dim
+
+
+TEXT_TASKS: dict[str, TextTaskSpec] = {
+    "ag_tiny12": TextTaskSpec(
+        name="ag_tiny12",
+        dataset="ag_news",
+        frontend="window",
+        architecture="tiny",
+        embedding_model="google/bert_uncased_L-2_H-128_A-2",
+        seq_len=12,
+        hidden_dim=128,
+        num_classes=4,
+        default_lr=2e-5,
+    ),
+    "ag_mini12": TextTaskSpec(
+        name="ag_mini12",
+        dataset="ag_news",
+        frontend="window",
+        architecture="mini",
+        embedding_model="google/bert_uncased_L-4_H-256_A-4",
+        seq_len=12,
+        hidden_dim=256,
+        num_classes=4,
+        default_lr=2e-5,
+    ),
+    "ag_cnn12": TextTaskSpec(
+        name="ag_cnn12",
+        dataset="ag_news",
+        frontend="window",
+        architecture="textcnn",
+        embedding_model="google/bert_uncased_L-2_H-128_A-2",
+        seq_len=12,
+        hidden_dim=128,
+        num_classes=4,
+        default_lr=1e-3,
+    ),
+    "ag_dan": TextTaskSpec(
+        name="ag_dan",
+        dataset="ag_news",
+        frontend="full_doc",
+        architecture="dan",
+        embedding_model="google-bert/bert-base-uncased",
+        seq_len=1,
+        hidden_dim=768,
+        num_classes=4,
+        default_lr=1e-3,
+    ),
+    "imdb_tiny24": TextTaskSpec(
+        name="imdb_tiny24",
+        dataset="imdb",
+        frontend="window",
+        architecture="tiny",
+        embedding_model="google/bert_uncased_L-2_H-128_A-2",
+        seq_len=24,
+        hidden_dim=128,
+        num_classes=2,
+        default_lr=2e-5,
+    ),
+    "imdb_dan": TextTaskSpec(
+        name="imdb_dan",
+        dataset="imdb",
+        frontend="full_doc",
+        architecture="dan",
+        embedding_model="google-bert/bert-base-uncased",
+        seq_len=1,
+        hidden_dim=768,
+        num_classes=2,
+        default_lr=1e-3,
+    ),
+}
+
+
+def get_text_task(name: str) -> TextTaskSpec:
+    key = name.strip().lower().replace("-", "_")
+    if key not in TEXT_TASKS:
+        supported = ", ".join(sorted(TEXT_TASKS))
+        raise ValueError(f"Unsupported text task '{name}'. Supported: {supported}")
+    return TEXT_TASKS[key]
+
+
+class TextClassifierBackend(nn.Module):
+    """GPU-side classifier consuming flat ``(B, T * d)`` releases."""
 
     def __init__(
         self,
-        model_name: str = "bert-base-uncased",
-        cache_dir: str | None = None,
+        spec: TextTaskSpec,
+        encoder: Optional[nn.Module] = None,
     ):
         super().__init__()
-        try:
-            from transformers import BertModel
-        except ImportError as exc:
-            raise ImportError(
-                "transformers is required for the language task. "
-                "Install with: pip install transformers"
-            ) from exc
+        self.spec = spec
+        self.seq_len = spec.seq_len
+        self.hidden_dim = spec.hidden_dim
+        self.architecture = spec.architecture
 
-        bert = BertModel.from_pretrained(model_name, cache_dir=cache_dir)
-        self.embeddings = bert.embeddings
-        self.hidden_size: int = bert.config.hidden_size
-
-        for param in self.embeddings.parameters():
-            param.requires_grad = False
-
-    def forward(
-        self,
-        input_ids: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-        token_type_ids: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        return self.embeddings(
-            input_ids=input_ids,
-            token_type_ids=token_type_ids,
-            position_ids=None,
-        )
-
-
-class BertEncoderWithHead(nn.Module):
-    """BERT's 12 encoder layers + pooler + linear classifier.
-
-    This is the untrusted side: it consumes the released token block and is
-    trained normally. Input: (batch, seq_len, 768). Output: (batch, num_classes).
-    """
-
-    def __init__(
-        self,
-        model_name: str = "bert-base-uncased",
-        num_classes: int = 2,
-        dropout: float = 0.1,
-        cache_dir: str | None = None,
-    ):
-        super().__init__()
-        try:
-            from transformers import BertModel
-        except ImportError as exc:
-            raise ImportError(
-                "transformers is required for the language task. "
-                "Install with: pip install transformers"
-            ) from exc
-
-        bert = BertModel.from_pretrained(model_name, cache_dir=cache_dir)
-        self.encoder = bert.encoder
-        self.pooler = bert.pooler
-        self.hidden_size: int = bert.config.hidden_size
-
-        self.dropout = nn.Dropout(p=dropout)
-        self.classifier = nn.Linear(self.hidden_size, num_classes)
-
-        for param in self.encoder.parameters():
-            param.requires_grad = True
-        for param in self.pooler.parameters():
-            param.requires_grad = True
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        attention_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if attention_mask is not None:
-            # 0/1 padding mask -> additive (-inf / 0) mask of shape (B, 1, 1, L)
-            extended_mask = attention_mask[:, None, None, :]
-            extended_mask = (1.0 - extended_mask.float()) * torch.finfo(hidden_states.dtype).min
+        if self.architecture in ("tiny", "mini"):
+            if encoder is None:
+                raise ValueError("Transformer backends require a pretrained BERT encoder module.")
+            self.encoder = encoder
+            self.dropout = nn.Dropout(0.1)
+            self.head = nn.Linear(self.hidden_dim, spec.num_classes)
+        elif self.architecture == "textcnn":
+            self.conv = nn.ModuleList(
+                nn.Conv1d(self.hidden_dim, 100, kernel_size=k) for k in (3, 4, 5)
+            )
+            self.dropout = nn.Dropout(0.5)
+            self.head = nn.Linear(300, spec.num_classes)
+        elif self.architecture == "dan":
+            self.head = nn.Sequential(
+                nn.Linear(self.hidden_dim, 256),
+                nn.ReLU(),
+                nn.Dropout(0.2),
+                nn.Linear(256, 256),
+                nn.ReLU(),
+                nn.Dropout(0.2),
+                nn.Linear(256, spec.num_classes),
+            )
         else:
-            extended_mask = None
+            raise ValueError(f"Unknown text architecture: {self.architecture}")
 
-        encoder_outputs = self.encoder(hidden_states, attention_mask=extended_mask)
-        sequence_output = encoder_outputs[0]
-        pooled_output = self.pooler(sequence_output)
-        return self.classifier(self.dropout(pooled_output))
+    def forward(self, y: torch.Tensor) -> torch.Tensor:
+        y = y * math.sqrt(self.seq_len * self.hidden_dim)
+        if self.architecture in ("tiny", "mini"):
+            hidden = self.encoder(
+                y.reshape(-1, self.seq_len, self.hidden_dim),
+                attention_mask=None,
+                return_dict=False,
+            )[0]
+            return self.head(self.dropout(hidden.mean(dim=1)))
+        if self.architecture == "textcnn":
+            z = y.reshape(-1, self.seq_len, self.hidden_dim).transpose(1, 2)
+            features = torch.cat([F.relu(conv(z)).amax(dim=2) for conv in self.conv], dim=1)
+            return self.head(self.dropout(features))
+        return self.head(y)
 
 
-def split_encoder_params_for_optimizer(
-    encoder: BertEncoderWithHead,
-) -> dict[str, list[nn.Parameter]]:
-    """Split the untrusted-side model into `backbone` and `head` groups.
+def build_text_backend(
+    spec: TextTaskSpec,
+    *,
+    pretrained: bool = True,
+    local_files_only: bool = False,
+) -> TextClassifierBackend:
+    """Instantiate the GPU-side text classifier backend for ``spec``."""
+    encoder: Optional[nn.Module] = None
+    if spec.architecture in ("tiny", "mini"):
+        from transformers import BertConfig, BertModel
 
-    The pretrained encoder and pooler take the backbone learning rate; the
-    freshly initialized classifier takes the head rate.
-    """
-    head_params = [p for p in encoder.classifier.parameters() if p.requires_grad]
-    head_ids = {id(p) for p in head_params}
-    backbone_params = [p for p in encoder.parameters() if p.requires_grad and id(p) not in head_ids]
-    return {"backbone": backbone_params, "head": head_params}
+        if pretrained:
+            bert = BertModel.from_pretrained(
+                spec.embedding_model, local_files_only=local_files_only
+            )
+        else:
+            cfg = BertConfig(
+                hidden_size=spec.hidden_dim,
+                num_hidden_layers=2 if spec.architecture == "tiny" else 4,
+                num_attention_heads=2 if spec.architecture == "tiny" else 4,
+                intermediate_size=spec.hidden_dim * 4,
+            )
+            bert = BertModel(cfg)
+        encoder = bert.encoder
+    return TextClassifierBackend(spec=spec, encoder=encoder)

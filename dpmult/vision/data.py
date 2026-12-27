@@ -1,15 +1,9 @@
-"""Vision datasets: CIFAR-10, CIFAR-100, EuroSAT.
+"""Vision datasets: CIFAR-10, CIFAR-100, and EuroSAT.
 
-All three are fetched from their official torchvision sources on first use
-(`download=True`), so no mirror or pre-download step is required. EuroSAT ships
-as a single labelled folder, so it is split into train/test here with a fixed
-seed; CIFAR-10/100 use their published splits.
-
-Images are resized to 32x32x3 (p = 3072) for every dataset, which is the
-released dimension the paper reports. Channel normalization is applied by the
-statistics helpers and by the training loop rather than baked into the
-transform, so the same dataset object can be scanned under different
-normalizations while calibrating.
+Images are resized to 32x32x3 (p = 3,072) for all three datasets. EuroSAT ships
+as a single labeled folder and uses a fixed 80/20 split (seed 42). Channel
+normalization is applied inside the statistics helpers and training loop so the
+same dataset object can be scanned cleanly for radius estimation.
 """
 
 from __future__ import annotations
@@ -57,10 +51,9 @@ def _normalize_dataset_name(name: str) -> str:
 
 def _normalize_augment_mode(augment: str) -> str:
     key = augment.strip().lower().replace("-", "_")
-    aliases = {"none": "none", "basic": "basic", "randaugment": "randaugment", "ra": "randaugment"}
-    if key not in aliases:
-        raise ValueError("Unsupported augment mode. Supported: none, basic, randaugment")
-    return aliases[key]
+    if key not in {"none", "basic"}:
+        raise ValueError("Unsupported augment mode. Supported: none, basic")
+    return key
 
 
 def _make_transform(
@@ -70,20 +63,17 @@ def _make_transform(
     augment: str,
 ) -> transforms.Compose:
     aug = _normalize_augment_mode(augment)
-
     if dataset_key in {"cifar10", "cifar100"}:
-        if is_train:
-            steps: list[Any] = []
-            if aug in {"basic", "randaugment"}:
-                steps.append(transforms.RandomCrop(spec.height, padding=4))
-                steps.append(transforms.RandomHorizontalFlip())
-                if aug == "randaugment":
-                    steps.append(transforms.RandAugment(num_ops=2, magnitude=9))
-            steps.append(transforms.ToTensor())
+        if is_train and aug == "basic":
+            steps: list[Any] = [
+                transforms.RandomCrop(spec.height, padding=4),
+                transforms.RandomHorizontalFlip(),
+                transforms.ToTensor(),
+            ]
             return transforms.Compose(steps)
         return transforms.Compose([transforms.ToTensor()])
 
-    # EuroSAT: 64x64 RGB tiles, resized to the common 32x32 release dimension.
+    # EuroSAT: 64x64 RGB tiles resized deterministically to 32x32.
     return transforms.Compose([transforms.Resize((spec.height, spec.width)), transforms.ToTensor()])
 
 
@@ -110,8 +100,7 @@ def _random_train_test_split(
     total = len(dataset)
     if total < 2:
         raise RuntimeError("Dataset too small to split into train/test.")
-    train_len = int(total * ratio)
-    train_len = max(1, min(total - 1, train_len))
+    train_len = max(1, min(total - 1, int(total * ratio)))
     test_len = total - train_len
     generator = torch.Generator().manual_seed(int(split_seed))
     return random_split(dataset, [train_len, test_len], generator=generator)
@@ -138,40 +127,22 @@ def create_datasets(
 
     if dataset_key == "cifar10":
         train_set = datasets.CIFAR10(
-            root=str(root),
-            train=True,
-            transform=train_transform,
-            download=download,
+            root=str(root), train=True, transform=train_transform, download=download
         )
         test_set = datasets.CIFAR10(
-            root=str(root),
-            train=False,
-            transform=test_transform,
-            download=download,
+            root=str(root), train=False, transform=test_transform, download=download
         )
     elif dataset_key == "cifar100":
         train_set = datasets.CIFAR100(
-            root=str(root),
-            train=True,
-            transform=train_transform,
-            download=download,
+            root=str(root), train=True, transform=train_transform, download=download
         )
         test_set = datasets.CIFAR100(
-            root=str(root),
-            train=False,
-            transform=test_transform,
-            download=download,
+            root=str(root), train=False, transform=test_transform, download=download
         )
-    else:  # eurosat: one labelled folder, split here
-        full_set = datasets.EuroSAT(
-            root=str(root),
-            transform=train_transform,
-            download=download,
-        )
+    else:
+        full_set = datasets.EuroSAT(root=str(root), transform=train_transform, download=download)
         train_set, test_set = _random_train_test_split(
-            full_set,
-            train_ratio=train_ratio,
-            split_seed=split_seed,
+            full_set, train_ratio=train_ratio, split_seed=split_seed
         )
     return train_set, test_set, spec
 
@@ -221,60 +192,15 @@ def compute_average_l2_norm(
     normalize_mean: torch.Tensor | Sequence[float] | None = None,
     normalize_std: torch.Tensor | Sequence[float] | None = None,
 ) -> float:
-    """Mean L2 norm of the flattened, normalized training images.
-
-    This is the `avg_norm` radius mode: the projection radius s is set to this
-    value, so the worst-case sensitivity is 2s.
-    """
+    """Mean L2 norm of flattened, channel-normalized training images."""
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     total_norm = 0.0
     total_count = 0
     for images, _ in loader:
         images = _apply_channel_normalization(images, normalize_mean, normalize_std)
         flat = images.reshape(images.size(0), -1)
-        norms = torch.linalg.vector_norm(flat, ord=2, dim=1)
-        total_norm += norms.sum().item()
+        total_norm += torch.linalg.vector_norm(flat, ord=2, dim=1).sum().item()
         total_count += images.size(0)
     if total_count == 0:
         raise RuntimeError("Dataset is empty when computing average L2 norm.")
     return total_norm / total_count
-
-
-def estimate_input_residual_covariance_diag(
-    dataset: Dataset,
-    radius: float,
-    *,
-    batch_size: int = 1024,
-    num_workers: int = 0,
-    project_input: bool = True,
-    normalize_mean: torch.Tensor | Sequence[float] | None = None,
-    normalize_std: torch.Tensor | Sequence[float] | None = None,
-) -> torch.Tensor:
-    """Per-coordinate residual variance eta_k^2 of the projected inputs.
-
-    The predictor is the coordinate-wise mean over the train split, so the
-    returned diagonal is Var(X_tilde[:, j]). It feeds
-    `privacy.verify_isotropic_condition` and `privacy.compute_f_of_W`, i.e. it
-    is used only for diagnostics, never to relax the calibrated noise.
-    """
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
-    n = 0
-    sum_x = None
-    sum_x2 = None
-    for images, _ in loader:
-        images = _apply_channel_normalization(images, normalize_mean, normalize_std)
-        flat = images.reshape(images.size(0), -1).double()
-        if project_input:
-            norms = torch.linalg.vector_norm(flat, ord=2, dim=1, keepdim=True).clamp(min=1e-12)
-            flat = flat * (float(radius) / norms)
-        if sum_x is None:
-            sum_x = torch.zeros(flat.size(1), dtype=torch.float64)
-            sum_x2 = torch.zeros(flat.size(1), dtype=torch.float64)
-        sum_x += flat.sum(dim=0)
-        sum_x2 += (flat * flat).sum(dim=0)
-        n += flat.size(0)
-    if n == 0:
-        raise RuntimeError("Dataset is empty when estimating residual covariance.")
-    mean = sum_x / n
-    var = (sum_x2 / n) - (mean * mean)
-    return var.clamp(min=0.0).to(dtype=torch.float32)

@@ -4,32 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dpmult"
-version = "2.0.0"
-description = "Input-level differential privacy for outsourced training."
+version = "3.0.0"
+description = "DP-Mult: Differentially Private Outsourced Neural Network Training via Multiplicative Perturbation"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = {text = "MIT"}
 dependencies = [
-    "torch==2.8.0",
-    "torchvision==0.23.0",
-    "timm==1.0.28",
-    "numpy==1.26.4",
-    "scipy==1.11.4",
-    "matplotlib==3.9.4",
-    "transformers==4.40.2",
-    "datasets==3.6.0",
-    "pyarrow==19.0.1",
-    "fsspec==2025.3.0",
-    "huggingface-hub==0.30.2",
-    "tokenizers==0.19.1",
+    "torch>=2.3",
+    "torchvision>=0.18",
+    "timm>=1.0",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pandas>=2.1",
+    "matplotlib>=3.8",
+    "transformers>=4.40",
+    "datasets>=2.19",
+    "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
 test = [
-    "pytest==8.4.2",
+    "pytest>=7.4",
 ]
 dev = [
-    "pytest==8.4.2",
+    "pytest>=7.4",
     "ruff>=0.8",
 ]
 
@@ -45,6 +43,3 @@ select = ["E", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = [
-    "ignore:Sparse CSR tensor support is in beta state.*:UserWarning",
-]

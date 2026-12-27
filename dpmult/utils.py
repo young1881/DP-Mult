@@ -1,4 +1,4 @@
-"""Small shared helpers: seeding, JSON I/O, row projection, run naming."""
+"""Shared helpers: seeding, JSON I/O, L2 sphere projection, run naming."""
 
 from __future__ import annotations
 
@@ -47,20 +47,21 @@ def _to_jsonable(value: Any) -> Any:
 def save_json(path: str | Path, payload: dict[str, Any]) -> None:
     path_obj = Path(path)
     path_obj.parent.mkdir(parents=True, exist_ok=True)
-    with path_obj.open("w", encoding="utf-8") as f:
+    tmp = path_obj.with_suffix(path_obj.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
         json.dump(_to_jsonable(payload), f, indent=2, ensure_ascii=False)
+    tmp.replace(path_obj)
 
 
 def project_rows_l2(x: torch.Tensor, radius: float, eps: float = 1e-12) -> torch.Tensor:
-    """Scale each row of `x` to have L2 norm exactly `radius`.
+    """Project each nonzero row of ``x`` onto the L2 sphere of radius ``radius``.
 
-    This is the projection onto the sphere that fixes the release sensitivity:
-    once every row has norm s, the worst-case L2 distance between two releases
-    is 2s. Rows that are numerically zero are left at zero.
+    Rows with L2 norm <= ``eps`` map to zero, matching Equation (2) and
+    Appendix B of the paper.
     """
     norms = torch.linalg.vector_norm(x, ord=2, dim=1, keepdim=True)
     safe_norms = norms.clamp(min=eps)
-    projected = x * (radius / safe_norms)
+    projected = x * (float(radius) / safe_norms)
     zero_mask = norms <= eps
     if zero_mask.any():
         projected = projected.masked_fill(zero_mask, 0.0)
@@ -78,18 +79,12 @@ def make_run_name(
     dataset: str,
     model: str,
     method: str,
-    sparsity: float,
     seed: int,
     epsilon: float | None = None,
     delta: float | None = None,
 ) -> str:
-    """Build the per-run directory name.
-
-    The (epsilon, delta) suffix is appended only for budget-calibrated runs, so
-    the clean baseline keeps a stable name across a sweep.
-    """
-    sparsity_token = format_float_token(float(sparsity))
-    name = f"{dataset}_{model}_{method}_sparsity{sparsity_token}_seed{seed}"
+    """Build a descriptive, filesystem-safe per-run directory name."""
+    name = f"{dataset}_{model}_{method}_seed{seed}"
     if epsilon is not None:
         name = f"{name}_eps{format_float_token(float(epsilon))}"
         if delta is not None:

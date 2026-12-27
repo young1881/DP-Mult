@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[dev]"
+      - name: Lint with ruff
+        run: ruff check .
+      - name: Run unit and artifact tests
+        run: pytest -q
+      - name: Verify archived paper tables
+        run: python scripts/verify_results.py
+      - name: Regenerate paper figures and LaTeX rows
+        run: python plotting/make_paper_figures.py --out-dir results/ci_figures

@@ -2,101 +2,107 @@
 
 **Differentially Private Outsourced Neural Network Training via Multiplicative Perturbation**
 
-DP-Mult is a multiplicative mechanism that applies a single secret random linear map to the normalized input of a vision classifier or to a complete block of frozen language embeddings. This repository contains the input perturbation mechanisms, training loops, reconstruction evaluations, plotting scripts, and numerical tables accompanying the paper. The experiments simulate the enclave-to-GPU boundary in software; they do not require TEE hardware or measure enclave runtime.
+DP-Mult perturbs normalized inputs inside a trusted CPU enclave with a single secret dense Gaussian matrix $W = I_p + C$ and sends only $Y = \tilde{X}W$ to an unmodified GPU for training and inference. This repository provides the perturbation mechanisms, single-release privacy calibration, vision and no-padding language training pipelines, offline reconstruction evaluations, archived experimental tables, and figure-generation scripts accompanying the paper. Experiments simulate the enclave-to-GPU boundary in software and do not require TEE hardware.
 
-## Start with the results
+## Quick Verification & Paper Figures
 
-From the repository root, run the following with Python 3.10–3.12. The first command needs only the standard library. It checks the experimental grids, budgets, radii, seed coverage and shared measurements, then writes a table of means and sample standard deviations.
-
-```bash
-python scripts/check_results.py --out results/seed_statistics.csv
-```
-
-Expected output ends with `Validated 143 three-seed groups`. The [table guide](results_paper/README.md) explains which measurements are shared and how to interpret peak and final accuracy. To regenerate the following plots, install the dependencies below and run `python plotting/plot_main_results.py --out-dir results/figures`.
-
-![ResNet-18 and ViT-B/16 accuracy across three image datasets](figures/utility_curves_vision.png)
-
-![SST-2 accuracy versus the Gaussian reference at three densities](figures/utility_curves_language.png)
-
-## Methods and scope
-
-Use the same labels in the CLI, output paths, CSV tables and plotting code.
-
-| Method | Perturbed output for one normalized row x | Across training steps |
-| --- | --- | --- |
-| `Clean` | x | Sphere-projected baseline (no noise) |
-| `Add-Gauss` | x + z | Fresh independent Gaussian noise per sample |
-| `DP-Mult` | xW | Main mechanism: draw W = I + mask ⊙ C once and keep it fixed |
-| `DP-Mult-Adapt` | xW | Exploratory variant: update nonzero entries of W under a fixed mask |
-
-[Perturbation mechanisms](dpmult/obfuscators.py) · [Noise calibration](dpmult/privacy.py) · [Vision loop](dpmult/vision/loop.py) · [Language loop](dpmult/language/loop.py)
-
-The classification protocols project each nonzero input onto a sphere of radius *s* estimated on training data. The CLI and plots use the raw budget ε. To report εχ, divide ε by the recorded sensitivity 2*s*. For example, ε = 1000 and *s* ≈ 63.08 give εχ ≈ 7.93. The flag `--sparsity` specifies the **retained density**. A value of 1 gives a dense matrix.
-
-The calibration concerns a single release under the assumptions in the paper. Reuse of W, different augmentations, repeated releases and learned updates require separate analysis. Neither training accuracy nor resistance to a particular recovery procedure establishes privacy for a whole training trajectory. Labels and attention masks are outside the protected representation in the language experiments.
-
-## Installation
-
-Use Python 3.11 and a virtual environment. The test extra includes pytest. Training the full batches uses Linux and CUDA. Dataset and pretrained model downloads need network access on first use.
+Install the package (Python 3.10–3.12), validate all archived three-seed results, and regenerate the paper figures (Figures 2–3) and LaTeX table rows (Tables 1–2):
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test]"
 python -m pytest -q
+python scripts/verify_results.py
+python plotting/make_paper_figures.py --out-dir results/paper_figures
 ```
 
-The reference dependencies are in [pyproject.toml](pyproject.toml). For Windows PowerShell, activate with `.\.venv\Scripts\Activate.ps1`. CPU tests do not need external weights. A CUDA-only test skips when the device is unavailable.
-
-## Reproduce an experiment
-
-Preview the exact grids without starting training.
-
-```bash
-bash scripts/reproduce_vision_resnet18.sh --dry-run
-bash scripts/reproduce_vision_vit_b16.sh --dry-run
-bash scripts/reproduce_nlp_sst2.sh --dry-run
-```
-
-| Script | Single-seed configurations | Epochs |
-| --- | ---: | ---: |
-| [ResNet-18](scripts/reproduce_vision_resnet18.sh) | 82 CIFAR + 31 EuroSAT | 150 |
-| [ViT-B/16](scripts/reproduce_vision_vit_b16.sh) | 123 | 20 |
-| [SST-2 with BERT](scripts/reproduce_nlp_sst2.sh) | 29 + 21 | 6 |
-
-Remove `--dry-run` to train. To run one configuration instead, use
-
-```bash
-python train.py --dataset cifar10 --model resnet18 --method DP-Mult \
-  --epsilon 1000 --delta 1e-5 --sparsity 1 --epochs 150 --project-input --download
-```
-
-Sweeps keep a progress log under `results/<experiment>/`. Repeating a command retries failures and skips completed cells. Use a fresh output directory if changing preprocessing, optimizer settings or software versions. Raw training summaries store accuracy as a fraction. The released tables use percentages.
-
-## Additional studies
-
-| Study | How to run | Included here |
-| --- | --- | --- |
-| Three-seed vision | [Vision guide](docs/vision.md) | 429 rows, including shared seed-0 measurements |
-| Six-epoch NLP across tasks, architectures, densities and learning rates | [NLP guide](docs/nlp_full_batch.md) | Preparation and training code for 198 configurations |
-| Image and token recovery | [Recovery guide](docs/recovery_attacks.md) | Attack code, metrics and checkpoint requirements |
-| Input perturbation baselines | [Baseline guide](docs/baselines.md) | Optional comparison scripts |
-
-Large checkpoints, downloaded datasets and live training state are excluded. The supplemental NLP and recovery studies are provided as protocols and code. The single-seed SST-2 table cannot substitute for their results.
-
-## Repository layout
+Expected output of `scripts/verify_results.py`:
 
 ```text
-dpmult/          Core library: privacy calibration, perturbation mechanisms, vision & language loops, attacks
-train.py         Single-run CLI entry point (CIFAR-10/100, EuroSAT, SST-2)
-sweep.py         Resumable grid runner with per-cell progress logging
-plotting/        Scripts to regenerate utility curves and qualitative noise examples
-scripts/         Result validator, paper sweep launchers, multi-seed & recovery batch runners
-results_paper/   Archived single-seed and three-seed CSV tables validated by scripts/check_results.py
-docs/            Protocols for vision multi-seed, full NLP batch, recovery attacks, and baselines
-tests/           Unit and regression tests (CPU-runnable via pytest)
+Validated 52 three-seed settings (156 paired runs): 50/52 positive mean gains, 54/54 ResNet-18 wins, 151/156 per-seed wins.
+```
+
+![ResNet-18 and ViT-B/16 accuracy across privacy budgets](figures/vision_accuracy.png)
+
+![Learning trajectories and per-seed paired gains over Add-Gauss](figures/learning_and_gains.png)
+
+## Methods and Calibration
+
+All experiments compare three mechanisms on the same projected sphere ($\|\tilde{\mathbf{x}}\|_2 = s$, with rows of norm $\le 10^{-12}$ mapped to zero):
+
+| Method | Perturbed release for row $\tilde{\mathbf{x}}$ | Across training steps |
+| --- | --- | --- |
+| `Clean` | $\mathbf{y} = \tilde{\mathbf{x}}$ | Sphere-projected baseline (no noise) |
+| `Add-Gauss` | $\mathbf{y} = \tilde{\mathbf{x}} + \mathbf{z},\; \mathbf{z} \sim \mathcal{N}(0, \tilde{\sigma}^2 I_p)$ | Fresh independent noise drawn on every forward pass |
+| `DP-Mult` | $\mathbf{y} = \tilde{\mathbf{x}}(I_p + C),\; C_{k,j} \overset{\text{i.i.d.}}{\sim} \mathcal{N}(0, \sigma^2)$ | Single secret dense matrix $W = I_p + C$ drawn once and reused |
+
+- **Calibration** ([dpmult/privacy.py](dpmult/privacy.py)): Each mechanism is calibrated for a single release at worst-case sphere diameter $\Delta_2 = 2s$ and $\delta = 10^{-5}$ via the analytic Gaussian mechanism (Balle & Wang, ICML 2018). For an isolated row, $\tilde{\sigma} = \sigma s$, so $\Delta_2 / \tilde{\sigma} = 2/\sigma$ is invariant to $s$ and $p$.
+- **Budget reporting**: The paper reports unit-distance metric-style budgets $\varepsilon_\chi = \varepsilon / (2s)$ measured in the normalized input space before any classifier rescaling. CLI flags take the diameter budget `--epsilon` (matching `results_paper/calibration_audit.csv`), and every run logs both `epsilon` and `epsilon_chi`.
+- **Scope**: Single-record calibration does not by itself imply a composed multi-record, multi-epoch guarantee under random image augmentation. Under deterministic preprocessing (EuroSAT, no-augmentation CIFAR-10, and both text front ends), `Clean` and `DP-Mult` cache one release per record (Algorithm 1).
+
+## Reproducing Experiments
+
+Full training runs use FP32 on CUDA GPUs (TF32 disabled); CPU execution is supported for unit tests and smoke runs. Datasets (CIFAR-10/100, EuroSAT, AG News, IMDb) and pretrained backbones (`timm` ViT-B/16, Hugging Face BERT-Tiny / BERT-Mini / BERT-base) download automatically on first run.
+
+### Single Runs (`train.py`)
+
+```bash
+# Vision: CIFAR-10 / ResNet-18 (150 epochs, eps_chi ~= 7.9)
+python train.py --dataset cifar10 --model resnet18 --method DP-Mult \
+  --epsilon 1000 --delta 1e-5 --seed 0 --save-checkpoint
+
+# Vision: EuroSAT / ImageNet-pretrained ViT-B/16 (20 epochs, eps_chi ~= 12.3)
+python train.py --dataset eurosat --model vit_b16 --method DP-Mult \
+  --epsilon 1000 --delta 1e-5 --seed 0
+
+# Language: AG News / Tiny-12 no-padding window front end (6 epochs, eps_chi = 500)
+python train.py --text-task ag_tiny12 --method DP-Mult \
+  --epsilon 1000 --delta 1e-5 --seed 0 --save-checkpoint
+
+# Language: IMDb / full-document DAN (6 epochs, eps_chi = 500)
+python train.py --text-task imdb_dan --method DP-Mult \
+  --epsilon 1000 --delta 1e-5 --seed 0
+```
+
+### Full Three-Seed Suites
+
+Preview the complete run grids without starting training:
+
+```bash
+python scripts/run_vision_suite.py --dry-run
+python scripts/run_text_suite.py --dry-run
+```
+
+| Suite | Coverage | Paper Reference |
+| --- | --- | --- |
+| [scripts/run_vision_suite.py](scripts/run_vision_suite.py) | 36 main settings (CIFAR-10, CIFAR-100, EuroSAT × ResNet-18, ViT-B/16 × 6 budgets) + 2 no-augmentation CIFAR-10 controls, 3 seeds each | §6.2, Figs. 2–3 |
+| [scripts/run_text_suite.py](scripts/run_text_suite.py) | 16 no-padding settings (AG News Tiny-12 across 6 budgets; Mini-12, CNN-12, DAN, IMDb Tiny-24, IMDb DAN across 2 budgets), 3 seeds each | §6.3, Fig. 3, Table 1 |
+| [scripts/reconstruct_vision.py](scripts/reconstruct_vision.py) | CIFAR-10 offline recovery at $\varepsilon_\chi = 7.9$: raw release, whitening (10% shrinkage), Gaussian OT + 300-step SWD, ridge ($k \in \{32,128,512,2048\}$), SSIM & independent ResNet-18 accuracy | §6.4, Fig. 5 |
+| [scripts/reconstruct_text.py](scripts/reconstruct_text.py) | AG News Tiny-12 exact 12-token recovery (7,590 distinct windows): direct decoding, whitening, 1,536-d Gaussian OT, ridge ($k \in \{32,128,512,1024\}$) | §6.4, Table 2 |
+| [plotting/plot_noise_examples.py](plotting/plot_noise_examples.py) | Qualitative CIFAR-10 and CIFAR-100 dense release grids at approximate ResNet-18 reference budgets | §6.2, Figs. 4 & 6 |
+
+Remove `--dry-run` (or `--check-grid` for reconstruction scripts) to run. Both suite launchers are resumable and skip runs with an existing `final_metrics.json`.
+
+## Repository Layout
+
+```text
+dpmult/
+  privacy.py              Analytic Gaussian calibration and eps <-> eps_chi conversion
+  obfuscators.py          Clean, Add-Gauss, and fixed dense DP-Mult (W = I_p + C)
+  utils.py, metrics.py    Seeding, L2 sphere projection, JSON I/O, distortion & accuracy helpers
+  cache.py                Disk cache for dataset mean L2 norm
+  vision/                 CIFAR-10/100 & EuroSAT loaders, ResNet-18 & ViT-B/16, FP32 training loop
+  language/               No-padding AG News & IMDb front ends, BERT/TextCNN/DAN backends, training loop
+  attacks/                Whitening, Gaussian OT, sliced Wasserstein, ridge, SSIM, exact token decoding
+train.py                  Unified single-run CLI for vision and language tasks
+scripts/                  Result verifier, three-seed vision/text launchers, image & text recovery runners
+plotting/                 Paper figure/table generator and qualitative noise visualizer
+results_paper/            Archived per-seed CSV tables and calibration audit (see results_paper/README.md)
+figures/                  Preview PNGs rendered from results_paper/
+tests/                    CPU-runnable pytest suite
 ```
 
 ## License
 
-[MIT](LICENSE). Datasets and pretrained models remain subject to their respective licenses.
+Released under the [MIT License](LICENSE). Third-party datasets and pretrained checkpoints remain subject to their respective licenses.

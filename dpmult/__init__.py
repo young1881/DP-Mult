@@ -1,17 +1,17 @@
-"""DP-Mult: input-level differentially private perturbation for outsourced training.
+"""DP-Mult: Differentially private outsourced training via multiplicative perturbation.
 
-The package is organised as
+Package layout:
 
-    privacy.py      noise calibration (analytic Gaussian, isotropic sigma_C)
-    obfuscators.py  the four input perturbation mechanisms compared in the paper
-    utils.py        seeding, JSON I/O, row projection, run naming
-    metrics.py      accuracy, relative distortion, matrix diagnostics
-    cache.py        disk cache for dataset statistics and f(W) curves
-    vision/         CIFAR-10/100 + EuroSAT data, models, training loop
-    language/       SST-2 data, BERT split model, training loop
+    privacy.py      Analytic Gaussian calibration and metric-style eps_chi conversion
+    obfuscators.py  Clean, Add-Gauss, and fixed dense DP-Mult mechanisms
+    utils.py        Seeding, JSON I/O, L2 sphere projection, run naming
+    metrics.py      Accuracy, relative distortion, and matrix diagnostics
+    cache.py        Small JSON disk cache for dataset radius memoization
+    vision/         CIFAR-10/100 & EuroSAT data, ResNet-18 & ViT-B/16, training loop
+    language/       No-padding AG News & IMDb front ends, BERT/TextCNN/DAN, training loop
+    attacks/        Offline image and text reconstruction estimators and metrics
 
-The task subpackages are not imported here: they pull in torchvision and
-transformers respectively, so importing `dpmult` stays cheap.
+Task subpackages are imported lazily so importing ``dpmult`` stays lightweight.
 """
 
 from __future__ import annotations
@@ -20,14 +20,10 @@ from . import privacy
 from .cache import DiskCache, stable_hash
 from .metrics import AverageMeter, accuracy, matrix_metrics, relative_distortion
 from .obfuscators import (
-    MULTIPLICATIVE_METHODS,
     PAPER_METHODS,
     AddGaussObfuscator,
-    DPMultAdaptObfuscator,
+    CleanObfuscator,
     DPMultObfuscator,
-    FlatDPMultAdaptObfuscator,
-    FlatDPMultObfuscator,
-    NoNoiseObfuscator,
     build_obfuscator,
     canonicalize_method_name,
 )
@@ -43,14 +39,10 @@ from .utils import (
 __all__ = [
     "AddGaussObfuscator",
     "AverageMeter",
-    "DPMultAdaptObfuscator",
-    "DiskCache",
-    "FlatDPMultAdaptObfuscator",
-    "FlatDPMultObfuscator",
-    "MULTIPLICATIVE_METHODS",
-    "NoNoiseObfuscator",
-    "PAPER_METHODS",
+    "CleanObfuscator",
     "DPMultObfuscator",
+    "DiskCache",
+    "PAPER_METHODS",
     "accuracy",
     "build_obfuscator",
     "canonicalize_method_name",

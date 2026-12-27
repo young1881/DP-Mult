@@ -1,157 +1,237 @@
-"""Language dataset: SST-2 from the GLUE benchmark.
+"""Deterministic, no-padding text front ends for AG News and IMDb.
 
-Loaded from its official Hugging Face source on first use. The GLUE test split
-is unlabelled, so -- as is standard for this benchmark -- the validation split
-(872 sentences) is used for evaluation and the reported accuracies are
-validation accuracies.
-
-Sequences are padded and truncated to a fixed `max_seq_length` (64 in the
-paper), which fixes the released dimension at p = max_seq_length * 768.
+Matches Section 6.1 and Appendix B of the paper:
+- Window front end (Tiny-12, Mini-12, CNN-12, Tiny-24): tokenize without special
+  tokens, drop records shorter than T tokens or containing forbidden IDs
+  {0, 100, 101, 102, 103}, deduplicate training windows, remove training windows
+  that match any test window, hold out 10% of eligible training records for
+  validation, concatenate the frozen BERT embeddings of the first T tokens, and
+  project each vector onto the sphere of radius s = 1.
+- Full-document front end (DAN): average frozen BERT-base word embeddings across
+  all non-forbidden tokens, project onto the sphere of radius s = 1, hold out
+  10% of training records for validation, and evaluate on the official test set.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from typing import Sequence
 
+import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset
+import torch.nn as nn
 
+from dpmult.attacks.recovery import FORBIDDEN_TOKEN_IDS
+from dpmult.language.models import TextTaskSpec
+from dpmult.utils import project_rows_l2
 
-@dataclass(frozen=True)
-class LanguageSpec:
-    name: str
-    num_classes: int
-    hidden_size: int = 768
-
-    def input_dim(self, max_seq_length: int) -> int:
-        """Released dimension p: the flattened token block."""
-        return int(max_seq_length) * self.hidden_size
-
-
-LANGUAGE_SPECS: dict[str, LanguageSpec] = {
-    "sst2": LanguageSpec("sst2", num_classes=2),
-}
-
-# (sentence key, HF path, HF subset, evaluation split)
-_TASK_CONFIG = {
-    "sst2": ("sentence", "nyu-mll/glue", "sst2", "validation"),
+HF_DATASET_MAP = {
+    "ag_news": "fancyzhx/ag_news",
+    "imdb": "stanfordnlp/imdb",
 }
 
 
-def _normalize_dataset_name(name: str) -> str:
-    compact = name.strip().lower().replace("-", "").replace("_", "")
-    if compact not in LANGUAGE_SPECS:
-        supported = ", ".join(sorted(LANGUAGE_SPECS))
-        raise ValueError(f"Unsupported language dataset '{name}'. Supported: {supported}")
-    return compact
+@dataclass
+class PreparedTextSplits:
+    train_x: torch.Tensor
+    train_y: torch.Tensor
+    val_x: torch.Tensor
+    val_y: torch.Tensor
+    test_x: torch.Tensor
+    test_y: torch.Tensor
+    train_ids: torch.Tensor | None = None
+    test_ids: torch.Tensor | None = None
 
 
-def get_language_spec(name: str) -> LanguageSpec:
-    return LANGUAGE_SPECS[_normalize_dataset_name(name)]
+def filter_and_deduplicate_windows(
+    train_prefixes: np.ndarray,
+    train_labels: np.ndarray,
+    test_prefixes: np.ndarray,
+    test_labels: np.ndarray,
+    *,
+    val_ratio: float = 0.1,
+    split_seed: int = 42,
+    forbidden_ids: Sequence[int] = FORBIDDEN_TOKEN_IDS,
+) -> dict[str, np.ndarray]:
+    """Apply the no-padding window eligibility, deduplication, and split rules.
+
+    Parameters
+    ----------
+    train_prefixes, test_prefixes : ndarray of shape (N, T)
+        Token ID prefixes (0 marks missing positions when a document has < T tokens).
+    """
+    forbidden = set(int(x) for x in forbidden_ids)
+
+    def _valid_mask(arr: np.ndarray) -> np.ndarray:
+        return ~np.isin(arr, list(forbidden)).any(axis=1)
+
+    test_valid_idx = np.flatnonzero(_valid_mask(test_prefixes))
+    test_keys = {test_prefixes[i].tobytes() for i in test_valid_idx}
+
+    seen_train: set[bytes] = set()
+    kept_train: list[int] = []
+    for idx in np.flatnonzero(_valid_mask(train_prefixes)):
+        key = train_prefixes[idx].tobytes()
+        if key in test_keys or key in seen_train:
+            continue
+        seen_train.add(key)
+        kept_train.append(int(idx))
+
+    rng = np.random.default_rng(split_seed)
+    perm = rng.permutation(np.asarray(kept_train, dtype=np.int64))
+    n_val = max(1, int(round(len(perm) * val_ratio)))
+    val_idx = perm[:n_val]
+    train_idx = perm[n_val:]
+
+    # Unique test windows (used for exact 12-token reconstruction evaluation).
+    seen_risk: set[bytes] = set()
+    risk_idx: list[int] = []
+    for idx in test_valid_idx:
+        key = test_prefixes[idx].tobytes()
+        if key not in seen_risk:
+            seen_risk.add(key)
+            risk_idx.append(int(idx))
+
+    return {
+        "train": train_idx,
+        "val": val_idx,
+        "test": test_valid_idx.astype(np.int64),
+        "risk": np.asarray(risk_idx, dtype=np.int64),
+    }
 
 
-class TokenizedDataset(Dataset):
-    """Wraps pre-tokenized input_ids / attention_mask / labels tensors."""
-
-    def __init__(
-        self,
-        input_ids: torch.Tensor,
-        attention_mask: torch.Tensor,
-        labels: torch.Tensor,
-    ):
-        self.input_ids = input_ids
-        self.attention_mask = attention_mask
-        self.labels = labels
-
-    def __len__(self) -> int:
-        return self.input_ids.size(0)
-
-    def __getitem__(self, idx: int) -> dict:
-        return {
-            "input_ids": self.input_ids[idx],
-            "attention_mask": self.attention_mask[idx],
-            "labels": self.labels[idx],
-        }
+@torch.inference_mode()
+def encode_window_features(
+    token_prefixes: torch.Tensor,
+    embeddings: nn.Module,
+    *,
+    radius: float = 1.0,
+    batch_size: int = 512,
+    device: torch.device | str = "cpu",
+) -> torch.Tensor:
+    """Concatenate frozen BERT embeddings for ``(N, T)`` token IDs and project onto radius ``s``."""
+    embeddings = embeddings.to(device).eval()
+    chunks: list[torch.Tensor] = []
+    for start in range(0, len(token_prefixes), batch_size):
+        ids = token_prefixes[start : start + batch_size].long().to(device)
+        flat = embeddings(input_ids=ids).flatten(1)
+        chunks.append(project_rows_l2(flat, radius=radius).cpu())
+    return torch.cat(chunks, dim=0)
 
 
-def create_language_datasets(
-    dataset: str,
-    model_name: str = "bert-base-uncased",
-    max_seq_length: int = 64,
-    cache_dir: str | Path | None = None,
-) -> tuple[TokenizedDataset, TokenizedDataset, LanguageSpec]:
-    try:
-        from datasets import load_dataset as hf_load_dataset
-        from transformers import AutoTokenizer
-    except ImportError as exc:
-        raise ImportError(
-            "transformers and datasets are required for the language task. "
-            "Install with: pip install transformers datasets"
-        ) from exc
+@torch.inference_mode()
+def encode_full_document_features(
+    token_id_lists: Sequence[Sequence[int]],
+    word_embeddings: torch.Tensor,
+    *,
+    radius: float = 1.0,
+    forbidden_ids: Sequence[int] = FORBIDDEN_TOKEN_IDS,
+) -> torch.Tensor:
+    """Average frozen word embeddings over non-forbidden tokens and project onto radius ``s``."""
+    forbidden = set(int(x) for x in forbidden_ids)
+    weight = word_embeddings.detach().cpu().float()
+    dim = weight.shape[1]
+    vectors = torch.zeros((len(token_id_lists), dim), dtype=torch.float32)
+    for row_idx, seq in enumerate(token_id_lists):
+        kept = [tid for tid in seq if tid not in forbidden]
+        if kept:
+            vectors[row_idx] = weight[kept].mean(dim=0)
+    return project_rows_l2(vectors, radius=radius)
 
-    dataset_key = _normalize_dataset_name(dataset)
-    spec = LANGUAGE_SPECS[dataset_key]
-    sentence_key, hf_path, hf_subset, eval_split = _TASK_CONFIG[dataset_key]
 
-    tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
-    raw_datasets = hf_load_dataset(
-        hf_path, hf_subset, revision="bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c", cache_dir=cache_dir
+def prepare_text_splits(
+    spec: TextTaskSpec,
+    *,
+    val_ratio: float = 0.1,
+    split_seed: int = 42,
+    radius: float = 1.0,
+    device: torch.device | str = "cpu",
+    local_files_only: bool = False,
+) -> PreparedTextSplits:
+    """Load AG News or IMDb from Hugging Face and build deterministic sphere-projected splits."""
+    from datasets import load_dataset
+    from transformers import AutoTokenizer, BertModel
+
+    hf_name = HF_DATASET_MAP[spec.dataset]
+    raw = load_dataset(hf_name)
+    train_texts = list(raw["train"]["text"])
+    train_labels = np.asarray(raw["train"]["label"], dtype=np.int64)
+    test_texts = list(raw["test"]["text"])
+    test_labels = np.asarray(raw["test"]["label"], dtype=np.int64)
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        spec.embedding_model, use_fast=True, local_files_only=local_files_only
     )
+    bert = BertModel.from_pretrained(spec.embedding_model, local_files_only=local_files_only).eval()
+    for p in bert.parameters():
+        p.requires_grad_(False)
 
-    def tokenize_fn(examples):
-        return tokenizer(
-            examples[sentence_key],
-            padding="max_length",
-            max_length=max_seq_length,
-            truncation=True,
+    if spec.frontend == "window":
+        seq_len = spec.seq_len
+
+        def _prefixes(texts: list[str]) -> np.ndarray:
+            arr = np.zeros((len(texts), seq_len), dtype=np.int32)
+            for start in range(0, len(texts), 512):
+                enc = tokenizer(
+                    texts[start : start + 512],
+                    add_special_tokens=False,
+                    truncation=True,
+                    max_length=seq_len,
+                )["input_ids"]
+                for offset, ids in enumerate(enc):
+                    arr[start + offset, : len(ids)] = ids
+            return arr
+
+        tr_pref = _prefixes(train_texts)
+        te_pref = _prefixes(test_texts)
+        idx = filter_and_deduplicate_windows(
+            tr_pref, train_labels, te_pref, test_labels, val_ratio=val_ratio, split_seed=split_seed
+        )
+        tr_ids = torch.from_numpy(tr_pref[idx["train"]])
+        va_ids = torch.from_numpy(tr_pref[idx["val"]])
+        te_ids = torch.from_numpy(te_pref[idx["test"]])
+
+        train_x = encode_window_features(tr_ids, bert.embeddings, radius=radius, device=device)
+        val_x = encode_window_features(va_ids, bert.embeddings, radius=radius, device=device)
+        test_x = encode_window_features(te_ids, bert.embeddings, radius=radius, device=device)
+        return PreparedTextSplits(
+            train_x=train_x,
+            train_y=torch.from_numpy(train_labels[idx["train"]]).long(),
+            val_x=val_x,
+            val_y=torch.from_numpy(train_labels[idx["val"]]).long(),
+            test_x=test_x,
+            test_y=torch.from_numpy(test_labels[idx["test"]]).long(),
+            train_ids=tr_ids,
+            test_ids=te_ids,
         )
 
-    tokenized = raw_datasets.map(tokenize_fn, batched=True, desc="Tokenizing")
+    # Full-document averaging front end (DAN).
+    def _all_ids(texts: list[str]) -> list[list[int]]:
+        out: list[list[int]] = []
+        for start in range(0, len(texts), 512):
+            out.extend(
+                tokenizer(texts[start : start + 512], add_special_tokens=False, truncation=False)[
+                    "input_ids"
+                ]
+            )
+        return out
 
-    def to_tensor_dataset(split_data) -> TokenizedDataset:
-        return TokenizedDataset(
-            input_ids=torch.tensor(split_data["input_ids"], dtype=torch.long),
-            attention_mask=torch.tensor(split_data["attention_mask"], dtype=torch.long),
-            labels=torch.tensor(split_data["label"], dtype=torch.long),
-        )
+    tr_seqs = _all_ids(train_texts)
+    te_seqs = _all_ids(test_texts)
+    word_weight = bert.embeddings.word_embeddings.weight
+    all_train_x = encode_full_document_features(tr_seqs, word_weight, radius=radius)
+    test_x = encode_full_document_features(te_seqs, word_weight, radius=radius)
 
-    return (
-        to_tensor_dataset(tokenized["train"]),
-        to_tensor_dataset(tokenized[eval_split]),
-        spec,
-    )
+    rng = np.random.default_rng(split_seed)
+    perm = rng.permutation(len(train_labels))
+    n_val = max(1, int(round(len(perm) * val_ratio)))
+    val_idx, train_idx = perm[:n_val], perm[n_val:]
 
-
-def create_language_dataloaders(
-    dataset: str,
-    model_name: str = "bert-base-uncased",
-    max_seq_length: int = 64,
-    batch_size: int = 32,
-    eval_batch_size: int | None = None,
-    num_workers: int = 2,
-    pin_memory: bool = True,
-    cache_dir: str | Path | None = None,
-) -> tuple[DataLoader, DataLoader, LanguageSpec]:
-    train_set, eval_set, spec = create_language_datasets(
-        dataset=dataset,
-        model_name=model_name,
-        max_seq_length=max_seq_length,
-        cache_dir=cache_dir,
+    return PreparedTextSplits(
+        train_x=all_train_x[train_idx],
+        train_y=torch.from_numpy(train_labels[train_idx]).long(),
+        val_x=all_train_x[val_idx],
+        val_y=torch.from_numpy(train_labels[val_idx]).long(),
+        test_x=test_x,
+        test_y=torch.from_numpy(test_labels).long(),
     )
-    eval_bs = eval_batch_size if eval_batch_size is not None else batch_size
-    train_loader = DataLoader(
-        train_set,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=pin_memory,
-    )
-    eval_loader = DataLoader(
-        eval_set,
-        batch_size=eval_bs,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=pin_memory,
-    )
-    return train_loader, eval_loader, spec
