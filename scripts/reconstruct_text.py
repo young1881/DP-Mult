@@ -17,7 +17,6 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -55,32 +54,21 @@ def evaluate_text_recovery(
         "cpu" if device_name == "cuda" and not torch.cuda.is_available() else device_name
     )
     spec = get_text_task("ag_tiny12")
-    splits = prepare_text_splits(spec, device=device, local_files_only=local_files_only)
+    splits = prepare_text_splits(
+        spec, recovery=True, device=device, local_files_only=local_files_only
+    )
     assert splits.test_ids is not None
 
-    # Deduplicate test windows to obtain distinct 12-token targets.
-    seen: set[bytes] = set()
-    uniq_idx: list[int] = []
-    test_np = splits.test_ids.numpy()
-    for i in range(len(test_np)):
-        key = test_np[i].tobytes()
-        if key not in seen:
-            seen.add(key)
-            uniq_idx.append(i)
-    target_x = splits.test_x[uniq_idx].to(device)
-    truth_ids = splits.test_ids[uniq_idx]
-
-    # Disjoint training partitions for unpaired releases, public prior, and known pairs.
-    rng = np.random.default_rng(42)
-    perm = rng.permutation(len(splits.train_x))
-    public_x = splits.train_x[perm[:PUBLIC_N]].to(device)
-    unpaired_x = splits.train_x[perm[PUBLIC_N : PUBLIC_N + UNPAIRED_N]].to(device)
-    paired_x = splits.train_x[
-        perm[PUBLIC_N + UNPAIRED_N : PUBLIC_N + UNPAIRED_N + max(PAIRED_COUNTS)]
-    ].to(device)
+    target_x = splits.test_x.to(device)
+    truth_ids = splits.test_ids
+    public_x = splits.public_x.to(device)
+    unpaired_x = splits.unpaired_x.to(device)
+    paired_x = splits.paired_x[: max(PAIRED_COUNTS)].to(device)
 
     emb = (
-        BertModel.from_pretrained(spec.embedding_model, local_files_only=local_files_only)
+        BertModel.from_pretrained(
+            spec.embedding_model, revision=spec.revision, local_files_only=local_files_only
+        )
         .embeddings.to(device)
         .eval()
     )
@@ -88,12 +76,8 @@ def evaluate_text_recovery(
     records: list[dict] = []
     for seed in SEEDS:
         for eps in DIRECT_EPSILONS:
-            ckpt = (
-                language_dir
-                / f"ag_tiny12_DP-Mult_eps{eps}_seed{seed}"
-                / "checkpoint_final.pt"
-            )
-            w = torch.load(ckpt, map_location="cpu", weights_only=False)["W"].to(device)
+            ckpt = language_dir / f"ag_tiny12_DP-Mult_eps{eps}_seed{seed}" / "checkpoint_final.pt"
+            w = torch.load(ckpt, map_location="cpu", weights_only=True)["W"].to(device)
             with torch.no_grad():
                 target_y = target_x @ w
 

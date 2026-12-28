@@ -4,7 +4,8 @@ Matches Section 6.1 and Appendix B of the paper:
 - Window front end (Tiny-12, Mini-12, CNN-12, Tiny-24): tokenize without special
   tokens, drop records shorter than T tokens or containing forbidden IDs
   {0, 100, 101, 102, 103}, deduplicate training windows, remove training windows
-  that match any test window, hold out 10% of eligible training records for
+  that match any test window or have conflicting labels, reserve 4,096 public
+  windows, then hold out 10% of the remaining eligible training records for
   validation, concatenate the frozen BERT embeddings of the first T tokens, and
   project each vector onto the sphere of radius s = 1.
 - Full-document front end (DAN): average frozen BERT-base word embeddings across
@@ -14,6 +15,8 @@ Matches Section 6.1 and Appendix B of the paper:
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -42,62 +45,29 @@ class PreparedTextSplits:
     train_ids: torch.Tensor | None = None
     test_ids: torch.Tensor | None = None
 
+    public_x: torch.Tensor | None = None
+    unpaired_x: torch.Tensor | None = None
+    paired_x: torch.Tensor | None = None
 
-def filter_and_deduplicate_windows(
-    train_prefixes: np.ndarray,
-    train_labels: np.ndarray,
-    test_prefixes: np.ndarray,
-    test_labels: np.ndarray,
-    *,
-    val_ratio: float = 0.1,
-    split_seed: int = 42,
-    forbidden_ids: Sequence[int] = FORBIDDEN_TOKEN_IDS,
-) -> dict[str, np.ndarray]:
-    """Apply the no-padding window eligibility, deduplication, and split rules.
 
-    Parameters
-    ----------
-    train_prefixes, test_prefixes : ndarray of shape (N, T)
-        Token ID prefixes (0 marks missing positions when a document has < T tokens).
-    """
-    forbidden = set(int(x) for x in forbidden_ids)
+def paper_indices(spec: TextTaskSpec) -> dict[str, np.ndarray]:
+    """Zero-based row indices into the official splits, in the original experiment order."""
+    path = Path(__file__).with_name("splits") / f"{spec.split_name}.npz"
+    with np.load(path, allow_pickle=False) as archive:
+        return {key: archive[key] for key in archive.files}
 
-    def _valid_mask(arr: np.ndarray) -> np.ndarray:
-        return ~np.isin(arr, list(forbidden)).any(axis=1)
 
-    test_valid_idx = np.flatnonzero(_valid_mask(test_prefixes))
-    test_keys = {test_prefixes[i].tobytes() for i in test_valid_idx}
-
-    seen_train: set[bytes] = set()
-    kept_train: list[int] = []
-    for idx in np.flatnonzero(_valid_mask(train_prefixes)):
-        key = train_prefixes[idx].tobytes()
-        if key in test_keys or key in seen_train:
-            continue
-        seen_train.add(key)
-        kept_train.append(int(idx))
-
-    rng = np.random.default_rng(split_seed)
-    perm = rng.permutation(np.asarray(kept_train, dtype=np.int64))
-    n_val = max(1, int(round(len(perm) * val_ratio)))
-    val_idx = perm[:n_val]
-    train_idx = perm[n_val:]
-
-    # Unique test windows (used for exact 12-token reconstruction evaluation).
-    seen_risk: set[bytes] = set()
-    risk_idx: list[int] = []
-    for idx in test_valid_idx:
-        key = test_prefixes[idx].tobytes()
-        if key not in seen_risk:
-            seen_risk.add(key)
-            risk_idx.append(int(idx))
-
-    return {
-        "train": train_idx,
-        "val": val_idx,
-        "test": test_valid_idx.astype(np.int64),
-        "risk": np.asarray(risk_idx, dtype=np.int64),
+def verify_dataset_order(dataset, train_texts, train_labels, test_texts, test_labels):
+    expected = {
+        "ag_news": "250e02e282edd72b0e4392b3403cce299e49332ff0e093a91033d3284ad6d0a7",
+        "imdb": "1ded882df31624f74a9b8aea2293d79b55f3d4a90f6d48d245b5e5340a8dfcf0",
     }
+    digest = hashlib.sha256()
+    for texts, labels in ((train_texts, train_labels), (test_texts, test_labels)):
+        for text, label in zip(texts, labels, strict=True):
+            digest.update(bytes([int(label)]) + text.encode() + b"\0")
+    if digest.hexdigest() != expected[dataset]:
+        raise ValueError(f"{dataset} contents or row order differ from the paper splits")
 
 
 @torch.inference_mode()
@@ -142,8 +112,7 @@ def encode_full_document_features(
 def prepare_text_splits(
     spec: TextTaskSpec,
     *,
-    val_ratio: float = 0.1,
-    split_seed: int = 42,
+    recovery: bool = False,
     radius: float = 1.0,
     device: torch.device | str = "cpu",
     local_files_only: bool = False,
@@ -159,10 +128,17 @@ def prepare_text_splits(
     test_texts = list(raw["test"]["text"])
     test_labels = np.asarray(raw["test"]["label"], dtype=np.int64)
 
+    verify_dataset_order(spec.dataset, train_texts, train_labels, test_texts, test_labels)
+    idx = paper_indices(spec)
     tokenizer = AutoTokenizer.from_pretrained(
-        spec.embedding_model, use_fast=True, local_files_only=local_files_only
+        spec.embedding_model,
+        revision=spec.revision,
+        use_fast=True,
+        local_files_only=local_files_only,
     )
-    bert = BertModel.from_pretrained(spec.embedding_model, local_files_only=local_files_only).eval()
+    bert = BertModel.from_pretrained(
+        spec.embedding_model, revision=spec.revision, local_files_only=local_files_only
+    ).eval()
     for p in bert.parameters():
         p.requires_grad_(False)
 
@@ -184,9 +160,14 @@ def prepare_text_splits(
 
         tr_pref = _prefixes(train_texts)
         te_pref = _prefixes(test_texts)
-        idx = filter_and_deduplicate_windows(
-            tr_pref, train_labels, te_pref, test_labels, val_ratio=val_ratio, split_seed=split_seed
-        )
+        if recovery:
+            if spec.name != "ag_tiny12":
+                raise ValueError("Recovery requires AG News Tiny-12")
+            idx["test"] = idx["risk"]
+        for matrix, keys in ((tr_pref, ("train", "val", "public")), (te_pref, ("test",))):
+            for key in keys:
+                if key in idx and np.isin(matrix[idx[key]], FORBIDDEN_TOKEN_IDS).any():
+                    raise ValueError(f"Unexpected forbidden token in {key} windows")
         tr_ids = torch.from_numpy(tr_pref[idx["train"]])
         va_ids = torch.from_numpy(tr_pref[idx["val"]])
         te_ids = torch.from_numpy(te_pref[idx["test"]])
@@ -194,7 +175,23 @@ def prepare_text_splits(
         train_x = encode_window_features(tr_ids, bert.embeddings, radius=radius, device=device)
         val_x = encode_window_features(va_ids, bert.embeddings, radius=radius, device=device)
         test_x = encode_window_features(te_ids, bert.embeddings, radius=radius, device=device)
+        extra = {}
+        if recovery:
+            positions = np.full(len(tr_pref), -1, dtype=np.int64)
+            positions[idx["train"]] = np.arange(len(train_x))
+            extra["public_x"] = encode_window_features(
+                torch.from_numpy(tr_pref[idx["public"]]),
+                bert.embeddings,
+                radius=radius,
+                device=device,
+            )
+            for key in ("unpaired", "paired"):
+                subset = positions[idx[key]]
+                if (subset < 0).any():
+                    raise ValueError(f"Invalid recovery subset: {key}")
+                extra[key + "_x"] = train_x[subset]
         return PreparedTextSplits(
+            **extra,
             train_x=train_x,
             train_y=torch.from_numpy(train_labels[idx["train"]]).long(),
             val_x=val_x,
@@ -222,10 +219,7 @@ def prepare_text_splits(
     all_train_x = encode_full_document_features(tr_seqs, word_weight, radius=radius)
     test_x = encode_full_document_features(te_seqs, word_weight, radius=radius)
 
-    rng = np.random.default_rng(split_seed)
-    perm = rng.permutation(len(train_labels))
-    n_val = max(1, int(round(len(perm) * val_ratio)))
-    val_idx, train_idx = perm[:n_val], perm[n_val:]
+    val_idx, train_idx = idx["val"], idx["train"]
 
     return PreparedTextSplits(
         train_x=all_train_x[train_idx],

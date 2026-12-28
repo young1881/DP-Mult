@@ -31,7 +31,7 @@ from dpmult import privacy  # noqa: E402
 from dpmult.obfuscators import DPMultObfuscator  # noqa: E402
 from dpmult.utils import project_rows_l2, set_seed  # noqa: E402
 from dpmult.vision.data import create_datasets  # noqa: E402
-from dpmult.vision.loop import CIFAR_MEAN, CIFAR_STD, IMAGENET_MEAN, IMAGENET_STD  # noqa: E402
+from dpmult.vision.loop import CIFAR_MEAN, CIFAR_STD, PAPER_RADII  # noqa: E402
 
 EPSILONS = (1000, 2000, 5000)
 DELTA = 1e-5
@@ -39,11 +39,8 @@ NUM_IMAGES = 6
 SEED = 42
 
 
-def _norm_tensors(dataset: str) -> tuple[torch.Tensor, torch.Tensor]:
-    if dataset == "eurosat":
-        mean, std = IMAGENET_MEAN, IMAGENET_STD
-    else:
-        mean, std = CIFAR_MEAN, CIFAR_STD
+def _norm_tensors() -> tuple[torch.Tensor, torch.Tensor]:
+    mean, std = CIFAR_MEAN, CIFAR_STD
     return (
         torch.tensor(mean, dtype=torch.float32).reshape(1, 3, 1, 1),
         torch.tensor(std, dtype=torch.float32).reshape(1, 3, 1, 1),
@@ -54,24 +51,13 @@ def _to_hwc(img_chw: torch.Tensor) -> np.ndarray:
     return img_chw.permute(1, 2, 0).clamp(0.0, 1.0).numpy()
 
 
-def estimate_radius(
-    train_ds, mean: torch.Tensor, std: torch.Tensor, max_images: int = 2000
-) -> float:
-    norms = []
-    for idx in range(min(max_images, len(train_ds))):
-        image, _ = train_ds[idx]
-        normalized = (image.unsqueeze(0) - mean) / std
-        norms.append(float(normalized.reshape(1, -1).norm()))
-    return float(np.mean(norms))
-
-
 def render_figure(dataset: str, out_path: Path, data_root: str) -> None:
     set_seed(SEED)
-    mean, std = _norm_tensors(dataset)
-    train_ds, test_ds, spec = create_datasets(
+    mean, std = _norm_tensors()
+    _, test_ds, spec = create_datasets(
         dataset=dataset, data_root=data_root, download=True, augment="none"
     )
-    radius_s = estimate_radius(train_ds, mean, std)
+    radius_s = PAPER_RADII[f"{dataset}_resnet18"][0]
 
     obfuscators: dict[int, DPMultObfuscator] = {}
     for eps in EPSILONS:
@@ -112,7 +98,7 @@ def render_figure(dataset: str, out_path: Path, data_root: str) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--datasets", nargs="+", default=["cifar10"], choices=["cifar10", "cifar100", "eurosat"]
+        "--datasets", nargs="+", default=["cifar10"], choices=["cifar10", "cifar100"]
     )
     parser.add_argument("--data-root", default="./data")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "results" / "qualitative")

@@ -1,8 +1,8 @@
 # Archived Paper Results
 
 This directory stores the exact per-seed numerical tables underlying Figures 2–3,
-Figure 5, Tables 1–2, and Section 6 of the paper. Every run uses the fixed dense
-`DP-Mult` matrix ($W = I_p + C$) compared against independently resampled
+Figure 5, Tables 1–2, and Section 6 of the paper. The classification experiments compare the fixed dense
+`DP-Mult` matrix ($W = I_p + C$) with independently resampled
 `Add-Gauss` and the sphere-projected `Clean` baseline on the same sphere.
 
 ## Files
@@ -18,6 +18,14 @@ Figure 5, Tables 1–2, and Section 6 of the paper. Every run uses the fixed den
 
 ## Verification
 
-Run `python scripts/verify_results.py` from the repository root to validate every
-calibration identity, seed count, paired difference, and summary table reported
-in the paper.
+Run `python scripts/verify_results.py --out results/summary.csv` from the repository root.
+The verifier checks task, seed and budget grids, calibration identities, paired win
+counts, learning-curve coverage, control gains and recovery summaries. The summary
+uses within-seed differences and sample standard deviations. Verification does
+not retrain models or establish that fresh runs will be numerically identical.
+
+The text keys `ag12`, `mini`, `cnn`, `agfull`, `imdb24` and `imdbfull` correspond to
+`ag_tiny12`, `ag_mini12`, `ag_cnn12`, `ag_dan`, `imdb_tiny24` and `imdb_dan`.
+In trajectory and control files, `static_mult`, `add_gauss` and `no_noise` denote
+DP-Mult, Add-Gauss and Clean. Each classification row reuses the Clean result
+for the same task and seed across budgets.

@@ -90,3 +90,26 @@ def make_run_name(
         if delta is not None:
             name = f"{name}_delta{format_float_token(float(delta))}"
     return name
+
+
+def is_complete(run_dir: Path, job: dict[str, Any]) -> bool:
+    """Require the final report, training log and any checkpoint needed by recovery."""
+    required = ["config.json", "epoch_metrics.csv", "final_metrics.json"]
+    if job["save_checkpoint"]:
+        required.append("checkpoint_final.pt")
+    try:
+        if any((run_dir / name).stat().st_size == 0 for name in required):
+            return False
+        cfg = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+        metrics = json.loads((run_dir / "final_metrics.json").read_text(encoding="utf-8"))
+        return (
+            isinstance(cfg, dict)
+            and isinstance(metrics, dict)
+            and cfg.get("protocol") == "paper-v8"
+            and cfg.get("delta") == 1e-5
+            and "final_test_acc" in metrics
+            and cfg.get("epochs") == job.get("epochs", 6)
+            and all(cfg.get(k) == v for k, v in job.items() if k != "group")
+        )
+    except (OSError, ValueError):
+        return False

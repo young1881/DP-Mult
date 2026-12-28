@@ -70,3 +70,58 @@ def test_suite_and_recovery_dry_runs():
         check=True,
     )
     assert json.loads(rt.stdout)["paired_k"] == [32, 128, 512, 1024]
+
+
+def test_classification_grid_matches_launchers():
+    import csv
+    from dpmult.language.models import get_text_task
+    from dpmult.vision.loop import PAPER_RADII
+
+    with (ROOT / "results_paper/classification.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    expected = {(r["task"], int(r["epsilon"]), int(r["seed"])) for r in rows}
+    for row in rows:
+        radii = PAPER_RADII.get(row["task"], (1.0,) * 3)
+        assert float(row["radius"]) == radii[int(row["seed"])]
+    for method in ("DP-Mult", "Add-Gauss"):
+        actual = []
+        for kind in ("text", "vision"):
+            cmd = [sys.executable, ROOT / f"scripts/run_{kind}_suite.py", "--dry-run"]
+            for job in json.loads(subprocess.check_output(cmd))["jobs"]:
+                if job["method"] != method or job.get("group") == "noaug":
+                    continue
+                task = (
+                    get_text_task(job["task_name"]).archive_name
+                    if kind == "text"
+                    else f"{job['dataset']}_{job['model']}"
+                )
+                actual.append((task, job["epsilon"], job["seed"]))
+        assert len(actual) == len(expected) and set(actual) == expected
+
+
+def test_verifier_rejects_duplicate_seed_under_optimization(tmp_path):
+    import shutil
+
+    archive = tmp_path / "archive"
+    shutil.copytree(ROOT / "results_paper", archive)
+    path = archive / "vision_recovery.csv"
+    lines = path.read_text().splitlines()
+    lines[2] = lines[1]
+    path.write_text("\n".join(lines))
+    cmd = [sys.executable, "-O", ROOT / "scripts/verify_results.py", "--data-dir", archive]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    assert proc.returncode != 0 and "vision recovery" in proc.stderr
+
+
+def test_suite_completion_requires_recovery_inputs(tmp_path):
+    from dpmult.utils import is_complete
+
+    job = dict(method="DP-Mult", seed=0, epsilon=1000, save_checkpoint=True)
+    cfg = dict(job, epochs=6, protocol="paper-v8", delta=1e-5)
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    (tmp_path / "final_metrics.json").write_text('{"final_test_acc":0.65}')
+    (tmp_path / "epoch_metrics.csv").write_text("epoch,val_acc\n6,0.65")
+    assert not is_complete(tmp_path, job)
+    (tmp_path / "checkpoint_final.pt").write_bytes(b"fixture")
+    assert is_complete(tmp_path, job)
+    assert not is_complete(tmp_path, dict(job, seed=1))

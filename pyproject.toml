@@ -17,7 +17,7 @@ dependencies = [
     "scipy>=1.11",
     "pandas>=2.1",
     "matplotlib>=3.8",
-    "transformers>=4.40",
+    "transformers>=4.40,<5",
     "datasets>=2.19",
     "tqdm>=4.66",
 ]
@@ -43,3 +43,6 @@ select = ["E", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+"dpmult.language" = ["splits/*.npz"]

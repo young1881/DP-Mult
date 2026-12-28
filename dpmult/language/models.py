@@ -27,14 +27,39 @@ import torch.nn.functional as F
 @dataclass(frozen=True)
 class TextTaskSpec:
     name: str
-    dataset: str          # "ag_news" | "imdb"
-    frontend: str         # "window" | "full_doc"
-    architecture: str     # "tiny" | "mini" | "textcnn" | "dan"
+    dataset: str  # "ag_news" | "imdb"
+    frontend: str  # "window" | "full_doc"
+    architecture: str  # "tiny" | "mini" | "textcnn" | "dan"
     embedding_model: str  # Hugging Face model ID for frozen enclave embeddings
-    seq_len: int          # T (12, 24, or 1 for DAN)
-    hidden_dim: int       # d (128, 256, or 768)
-    num_classes: int      # 4 for AG News, 2 for IMDb
-    default_lr: float     # 2e-5 for Transformers, 1e-3 for TextCNN & DAN
+    seq_len: int  # T (12, 24, or 1 for DAN)
+    hidden_dim: int  # d (128, 256, or 768)
+    num_classes: int  # 4 for AG News, 2 for IMDb
+    default_lr: float  # 2e-5 for Transformers, 1e-3 for TextCNN & DAN
+
+    @property
+    def archive_name(self) -> str:
+        return {
+            "ag_tiny12": "ag12",
+            "ag_cnn12": "cnn",
+            "ag_mini12": "mini",
+            "ag_dan": "agfull",
+            "imdb_tiny24": "imdb24",
+            "imdb_dan": "imdbfull",
+        }[self.name]
+
+    @property
+    def split_name(self) -> str:
+        return (
+            "ag12" if self.dataset == "ag_news" and self.frontend == "window" else self.archive_name
+        )
+
+    @property
+    def revision(self) -> str:
+        if self.architecture == "mini":
+            return "387825ce42dbb39b87911cdf8e383ee3b25184f8"
+        if self.architecture == "dan":
+            return "86b5e0934494bd15c9632b12f734a8a67f723594"
+        return "30b0a37ccaaa32f332884b96992754e246e48c5f"
 
     @property
     def input_dim(self) -> int:
@@ -187,7 +212,7 @@ def build_text_backend(
 
         if pretrained:
             bert = BertModel.from_pretrained(
-                spec.embedding_model, local_files_only=local_files_only
+                spec.embedding_model, revision=spec.revision, local_files_only=local_files_only
             )
         else:
             cfg = BertConfig(

@@ -24,7 +24,7 @@ def max_norm_clip_rows(x: torch.Tensor, norm_c: float, eps: float = 1e-6) -> tor
     shape = x.shape
     flat = x.reshape(x.size(0), -1)
     norms = torch.linalg.vector_norm(flat, ord=2, dim=-1)
-    coef = torch.clamp(float(norm_c) / (norms + eps), max=1.0)
+    coef = torch.clamp(float(norm_c) / (norms.clamp_min(eps)), max=1.0)
     return (flat * coef.unsqueeze(-1)).reshape(shape)
 
 

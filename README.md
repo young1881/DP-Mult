@@ -2,7 +2,7 @@
 
 **Differentially Private Outsourced Neural Network Training via Multiplicative Perturbation**
 
-DP-Mult perturbs normalized inputs inside a trusted CPU enclave with a single secret dense Gaussian matrix $W = I_p + C$ and sends only $Y = \tilde{X}W$ to an unmodified GPU for training and inference. This repository provides the perturbation mechanisms, single-release privacy calibration, vision and no-padding language training pipelines, offline reconstruction evaluations, archived experimental tables, and figure-generation scripts accompanying the paper. Experiments simulate the enclave-to-GPU boundary in software and do not require TEE hardware.
+DP-Mult perturbs normalized inputs inside a trusted CPU enclave with a single secret dense Gaussian matrix $W = I_p + C$ and sends only $Y = \tilde{X}W$ to an unmodified GPU for training and inference. This repository provides the perturbation mechanisms, single-release privacy calibration, vision and no-padding language training pipelines, offline reconstruction evaluations, archived experimental tables, and figure-generation scripts accompanying the paper. The experiments simulate the enclave boundary in one process. Raw inputs and the matrix can reside on the same device, and recovery checkpoints contain the matrix. Use this code for reproducibility on public benchmarks only. It provides no hardware isolation.
 
 ## Quick Verification & Paper Figures
 
@@ -37,13 +37,28 @@ All experiments compare three mechanisms on the same projected sphere ($\|\tilde
 | `Add-Gauss` | $\mathbf{y} = \tilde{\mathbf{x}} + \mathbf{z},\; \mathbf{z} \sim \mathcal{N}(0, \tilde{\sigma}^2 I_p)$ | Fresh independent noise drawn on every forward pass |
 | `DP-Mult` | $\mathbf{y} = \tilde{\mathbf{x}}(I_p + C),\; C_{k,j} \overset{\text{i.i.d.}}{\sim} \mathcal{N}(0, \sigma^2)$ | Single secret dense matrix $W = I_p + C$ drawn once and reused |
 
-- **Calibration** ([dpmult/privacy.py](dpmult/privacy.py)): Each mechanism is calibrated for a single release at worst-case sphere diameter $\Delta_2 = 2s$ and $\delta = 10^{-5}$ via the analytic Gaussian mechanism (Balle & Wang, ICML 2018). For an isolated row, $\tilde{\sigma} = \sigma s$, so $\Delta_2 / \tilde{\sigma} = 2/\sigma$ is invariant to $s$ and $p$.
+- **Calibration** ([dpmult/privacy.py](dpmult/privacy.py)): Each mechanism is calibrated for a single release at worst-case sphere diameter $\Delta_2 = 2s$ and $\delta = 10^{-5}$ via the analytic Gaussian mechanism (Balle & Wang, ICML 2018). For an isolated nonzero projected row, $\tilde{\sigma} = \sigma s$, so $\Delta_2 / \tilde{\sigma} = 2/\sigma$ is invariant to $s$ and $p$.
 - **Budget reporting**: The paper reports unit-distance metric-style budgets $\varepsilon_\chi = \varepsilon / (2s)$ measured in the normalized input space before any classifier rescaling. CLI flags take the diameter budget `--epsilon` (matching `results_paper/calibration_audit.csv`), and every run logs both `epsilon` and `epsilon_chi`.
-- **Scope**: Single-record calibration does not by itself imply a composed multi-record, multi-epoch guarantee under random image augmentation. Under deterministic preprocessing (EuroSAT, no-augmentation CIFAR-10, and both text front ends), `Clean` and `DP-Mult` cache one release per record (Algorithm 1).
+- **Scope**: The single-release theorem requires conditional Gaussian residuals with matching isotropic covariance for both candidates. Calibration alone does not establish those assumptions for shared releases or provide a composed multi-epoch guarantee. Zero rows fall outside the nonzero sphere calculation. Under deterministic preprocessing (EuroSAT, no-augmentation CIFAR-10, and both text front ends), `Clean` and `DP-Mult` cache one release per record (Algorithm 1).
 
 ## Reproducing Experiments
 
 Full training runs use FP32 on CUDA GPUs (TF32 disabled); CPU execution is supported for unit tests and smoke runs. Datasets (CIFAR-10/100, EuroSAT, AG News, IMDb) and pretrained backbones (`timm` ViT-B/16, Hugging Face BERT-Tiny / BERT-Mini / BERT-base) download automatically on first run.
+
+### Inputs and splits
+
+Vision runs use the recorded training norms in [PAPER_RADII](dpmult/vision/loop.py), including the original ViT seed 0 rounding. The CIFAR-10 control uses the same radius as the main experiment. Use `--radius-value` to override it.
+
+Text preprocessing verifies dataset contents and row order before applying [the original split indices](dpmult/language/splits). These files contain only integer indices. Window tasks exclude short and forbidden-token prefixes, test matches and conflicting labels, keep one record per remaining prefix, and reserve 4,096 public windows before stratified validation sampling. Full-document runs retain the original 90/10 split and official test sets, including train/test overlaps. Tiny-12 and CNN-12 share the matrix draw for each budget and seed.
+
+| Input | Train | Validation | Test |
+| --- | ---: | ---: | ---: |
+| AG News, 12 tokens | 101,368 | 11,264 | 7,600 |
+| IMDb, 24 tokens | 18,574 | 2,064 | 24,989 |
+| AG News, full | 108,000 | 12,000 | 7,600 |
+| IMDb, full | 22,500 | 2,500 | 25,000 |
+
+Recovery uses the first occurrence of each distinct AG News test window. Unpaired releases and known pairs come from disjoint training subsets. Public inputs come from the separate reserve.
 
 ### Single Runs (`train.py`)
 
@@ -82,7 +97,17 @@ python scripts/run_text_suite.py --dry-run
 | [scripts/reconstruct_text.py](scripts/reconstruct_text.py) | AG News Tiny-12 exact 12-token recovery (7,590 distinct windows): direct decoding, whitening, 1,536-d Gaussian OT, ridge ($k \in \{32,128,512,1024\}$) | §6.4, Table 2 |
 | [plotting/plot_noise_examples.py](plotting/plot_noise_examples.py) | Qualitative CIFAR-10 and CIFAR-100 dense release grids at approximate ResNet-18 reference budgets | §6.2, Figs. 4 & 6 |
 
-Remove `--dry-run` (or `--check-grid` for reconstruction scripts) to run. Both suite launchers are resumable and skip runs with an existing `final_metrics.json`.
+The vision launcher schedules 249 runs and the text launcher schedules 114, including Clean baselines. Remove `--dry-run` to train. Resume works at run boundaries. The launcher checks the protocol, job settings, metrics, epoch log and required checkpoint files before skipping a job. Use a fresh output directory to preserve earlier outputs. Multiply final-epoch accuracy fractions by 100 to compare with archived percentages. Results can vary across hardware and library versions.
+
+### Reconstruction and examples
+
+```bash
+python scripts/reconstruct_vision.py --check-grid
+python scripts/reconstruct_text.py --check-grid
+python plotting/plot_noise_examples.py --datasets cifar10 cifar100
+```
+
+After training the corresponding suite, omit `--check-grid` to evaluate its final checkpoints. The default inputs are `results/vision_suite/main` and `results/language_suite`. Image results include seed-zero grids in `results/vision_recovery/reconstruction` for Figure 5. The qualitative script creates new illustrations for Figures 4 and 6. The pixels can differ from the original figures.
 
 ## Repository Layout
 

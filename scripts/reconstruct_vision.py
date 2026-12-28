@@ -32,6 +32,25 @@ PUBLIC_N = 10000
 TEST_N = 2000
 
 
+def save_grid(path, original, target, recovered):
+    """Render the eight fixed seed-zero examples used for the Figure 5 strips."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(3, 8, figsize=(12, 4.8))
+    for row, batch in enumerate((original, target, recovered)):
+        for ax, image in zip(axes[row], batch[:8].cpu().permute(0, 2, 3, 1)):
+            ax.imshow(image.numpy())
+            ax.axis("off")
+    fig.suptitle(path.stem + " | original / recovery target / recovered")
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+
+
 def evaluate_seed(
     vision_dir: Path,
     data_root: Path,
@@ -66,9 +85,9 @@ def evaluate_seed(
     clean_dir = vision_dir / f"cifar10_resnet18_Clean_clean_seed{seed}"
     cfg = json.loads((defender_dir / "config.json").read_text(encoding="utf-8"))
     radius = float(cfg["privacy_radius_s"])
-    w = torch.load(
-        defender_dir / "checkpoint_final.pt", map_location="cpu", weights_only=False
-    )["model_state_dict"]["obfuscator.W"].to(device)
+    w = torch.load(defender_dir / "checkpoint_final.pt", map_location="cpu", weights_only=True)[
+        "model_state_dict"
+    ]["obfuscator.W"].to(device)
 
     mean, std = normalization_tensors(cfg["resolved_normalize_mode"], 3, device=device)
     mean, std = mean.view(1, 3, 1, 1), std.view(1, 3, 1, 1)
@@ -104,7 +123,7 @@ def evaluate_seed(
         target_y = target_x @ w
 
     clean_state = torch.load(
-        clean_dir / "checkpoint_final.pt", map_location="cpu", weights_only=False
+        clean_dir / "checkpoint_final.pt", map_location="cpu", weights_only=True
     )["model_state_dict"]
     classifier = build_model("resnet18", 3, 10).to(device)
     classifier.load_state_dict(
@@ -120,6 +139,13 @@ def evaluate_seed(
     @torch.no_grad()
     def score(name: str, pred_flat: torch.Tensor) -> dict:
         rec_rgb = to_rgb(pred_flat)
+        if seed == 0 and name not in ("projected_clean_reference", "unpaired_distribution_n16384"):
+            save_grid(
+                out_dir / "reconstruction" / f"{name}.png",
+                original_rgb,
+                to_rgb(target_x[:8]),
+                rec_rgb,
+            )
         correct = 0
         for i in range(0, len(rec_rgb), 128):
             z = prepare(rec_rgb[i : i + 128]).reshape(-1, 3, 32, 32)
@@ -128,7 +154,7 @@ def evaluate_seed(
             "attack": name,
             "seed": seed,
             **reconstruction_metrics(pred_flat, target_x),
-            "original_ssim": image_metrics(rec_rgb, original_rgb)["ssim"],
+            **{f"original_{k}": v for k, v in image_metrics(rec_rgb, original_rgb).items()},
             "classifier_pct": 100.0 * correct / len(rec_rgb),
         }
 

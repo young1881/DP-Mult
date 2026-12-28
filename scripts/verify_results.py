@@ -12,6 +12,7 @@ Checks:
 from __future__ import annotations
 
 import argparse
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,23 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = ROOT / "results_paper"
+
+
+def check(condition, label):
+    if not condition:
+        raise ValueError(f"Invalid paper data: {label}")
+
+
+def close(actual, expected, label):
+    check(np.allclose(actual, expected, rtol=1e-12, atol=1e-12), label)
+
+
+def grid(frame, keys, expected, label):
+    observed = set(frame[keys].itertuples(index=False, name=None))
+    check(
+        len(frame) == len(expected) and observed == expected, f"{label}: duplicate or missing keys"
+    )
+    check(not frame.isna().any().any(), f"{label}: missing values")
 
 
 def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -> dict[str, int]:
@@ -29,48 +47,110 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
     vrec = pd.read_csv(data_dir / "vision_recovery.csv")
     trec = pd.read_csv(data_dir / "text_recovery.csv")
 
-    # 1. Exact calibration checks.
-    assert np.allclose(runs["epsilon"] / (2.0 * runs["radius"]), runs["epsilon_chi"], rtol=1e-12)
-    assert np.allclose(audit["epsilon"] / audit["diameter"], audit["epsilon_chi"], rtol=1e-12)
-    assert np.allclose(2.0 * audit["s"], audit["diameter"], rtol=1e-12)
-    assert np.allclose(noaug["epsilon"] / (2.0 * noaug["radius"]), noaug["epsilon_chi"], rtol=1e-12)
-    assert np.allclose(trec["epsilon"] / 2.0, trec["epsilon_chi"], rtol=1e-12)
+    seeds = range(3)
+    vision = {
+        f"{dataset}_{model}": (100, 500, 1000, 2000, 3000, 5000)
+        for dataset, model in product(("cifar10", "cifar100", "eurosat"), ("resnet18", "vit_b16"))
+    }
+    schedule = {
+        **vision,
+        "ag12": (100, 500, 1000, 5000, 10000, 15000),
+        **dict.fromkeys(("mini", "cnn", "agfull", "imdb24", "imdbfull"), (1000, 15000)),
+    }
+    expected = {
+        (task, eps, seed)
+        for task, budgets in schedule.items()
+        for eps, seed in product(budgets, seeds)
+    }
+    keys = ["task", "epsilon", "seed"]
+    grid(runs, keys, expected, "classification")
+    grid(audit, keys, expected, "calibration")
+    check(runs.groupby(["task", "seed"]).clean.nunique().eq(1).all(), "Clean baseline drift")
+    check(
+        runs[["clean", "add", "fixed"]].apply(lambda x: x.between(0, 100)).all().all(),
+        "Classification scores outside [0,100]",
+    )
+    lhs = runs.set_index(keys).sort_index()
+    rhs = audit.set_index(keys).sort_index()
+    close(lhs.radius, rhs.s, "classification radius")
+    close(lhs.epsilon_chi, rhs.epsilon_chi, "classification budget")
+    check((audit.s > 0).all(), "Nonpositive radius")
+    close(2 * audit.s, audit.diameter, "diameter")
+    close(audit.epsilon / audit.diameter, audit.epsilon_chi, "calibration budget")
+    close(audit.epsilon_chi.round(2), audit.display, "display budget")
 
-    # 2. Classification grid & headline paired statistics.
-    runs = runs.copy()
     runs["gain"] = runs["fixed"] - runs["add"]
     groups = runs.groupby(["task", "epsilon"])
-    assert len(groups) == 52, f"Expected 52 settings, found {len(groups)}"
-    assert len(runs) == 156, f"Expected 156 paired runs, found {len(runs)}"
-    assert groups["seed"].apply(lambda s: sorted(s) == [0, 1, 2]).all()
-    assert groups["epsilon_chi"].apply(lambda s: s.round(2).nunique() == 1).all()
-
     positive_settings = int((groups["gain"].mean() > 0).sum())
     positive_pairs = int((runs["gain"] > 0).sum())
     resnet_runs = runs[runs["task"].str.endswith("resnet18")]
     resnet_wins = int((resnet_runs["gain"] > 0).sum())
-    assert positive_settings == 50, f"Expected 50/52 positive settings, got {positive_settings}"
-    assert positive_pairs == 151, f"Expected 151/156 positive pairs, got {positive_pairs}"
-    assert len(resnet_runs) == 54 and resnet_wins == 54
+    check((positive_settings, positive_pairs, resnet_wins) == (50, 151, 54), "Paired win counts")
 
-    # 3. Learning curve completeness.
-    for dataset_name, expected_epochs in [("CIFAR-10", 150), ("EuroSAT", 150), ("AG News", 6)]:
-        for method in ("static_mult", "add_gauss", "no_noise"):
-            sub = learning[(learning["data"] == dataset_name) & (learning["method"] == method)]
-            piv = sub.pivot(index="epoch", columns="seed", values="score")
-            assert piv.shape == (expected_epochs, 3) and not piv.isna().any().any()
+    methods = ("static_mult", "add_gauss", "no_noise")
+    epochs = {"CIFAR-10": 150, "EuroSAT": 150, "AG News": 6}
+    grid(
+        learning,
+        ["data", "method", "seed", "epoch"],
+        {
+            (name, m, s, e)
+            for name, n in epochs.items()
+            for m, s, e in product(methods, seeds, range(1, n + 1))
+        },
+        "learning",
+    )
+    check(learning.score.between(0, 100).all(), "Learning scores outside [0,100]")
+    grid(
+        noaug,
+        ["task", "epsilon", "seed", "method"],
+        set(product(["cifar10_resnet18"], [1000, 5000], seeds, methods[:2])),
+        "control",
+    )
+    close(noaug.epsilon / (2 * noaug.radius), noaug.epsilon_chi, "control budget")
+    close(noaug.radius, lhs.radius.loc[noaug.set_index(keys).index], "control radius")
+    control = noaug.pivot(index=["epsilon", "seed"], columns="method", values="acc")
+    diff = (control.static_mult - control.add_gauss).groupby(level=0)
+    close(diff.mean().round(2), [4.00, 0.24], "control mean")
+    close(diff.std().round(2), [0.09, 0.82], "control standard deviation")
 
-    # 4. No-augmentation CIFAR-10 control.
-    noaug_piv = noaug.pivot(index=["epsilon", "seed"], columns="method", values="acc")
-    noaug_diff = (noaug_piv["static_mult"] - noaug_piv["add_gauss"]).groupby(level=0)
-    assert set(noaug_diff.groups.keys()) == {1000, 5000}
-
-    # 5. Image & text recovery completeness.
-    v_groups = vrec.groupby("attack")
-    assert (v_groups["seed"].count() == 3).all()
-    assert (trec["records"] == 7590).all()
-    t_mid = trec[trec["epsilon_chi"] == 500].groupby(["method", "paired_n"])
-    assert len(t_mid) == 7 and (t_mid["seed"].count() == 3).all()
+    attacks = [
+        "projected_clean_reference",
+        "raw_release",
+        "y_only_whitening_n16384",
+        "unpaired_distribution_n16384",
+        *[f"paired_ridge_k{k}" for k in (32, 128, 512, 2048)],
+    ]
+    grid(vrec, ["attack", "seed"], set(product(attacks, seeds)), "vision recovery")
+    v = vrec.groupby("attack").mean().loc[attacks]
+    close(
+        v.original_ssim.round(3), [0.929, 0.099, 0.212, 0.070, 0.275, 0.543, 0.786, 0.918], "SSIM"
+    )
+    close(
+        v.classifier_pct.round(2),
+        [94.67, 10.48, 10.63, 10.40, 17.18, 22.48, 47.02, 94.10],
+        "recognition accuracy",
+    )
+    protocols = [(e, "direct", 0, 0, 0) for e in schedule["ag12"]]
+    protocols += [(1000, "white_full", 4096, 0, 0), (1000, "ot_full", 4096, 4096, 0)]
+    protocols += [(1000, "ridge", 0, 0, k) for k in (32, 128, 512, 1024)]
+    grid(
+        trec,
+        ["epsilon", "method", "unpaired_n", "public_n", "paired_n", "seed"],
+        {(*p, s) for p, s in product(protocols, seeds)},
+        "text recovery",
+    )
+    close(trec.epsilon / 2, trec.epsilon_chi, "text budget")
+    check(
+        trec.records.eq(7590).all()
+        and trec.complete.between(0, 7590).all()
+        and trec.complete.mod(1).eq(0).all(),
+        "Invalid complete-window counts",
+    )
+    exact = (100 * trec.complete / trec.records).groupby([trec.epsilon, trec.method, trec.paired_n])
+    mid = exact.mean().loc[1000]
+    close(mid.round(2), [0.62, 3.79, 0, 0, 13.11, 99.86, 1.03], "Table 2 means")
+    close(exact.std().loc[1000].round(2), [0.29, 0.19, 0, 0, 0.29, 0.03, 0.01], "Table 2 std")
+    close(exact.mean().loc[5000].round(2), [99.54], "direct recovery at 2500")
 
     if out_csv is not None:
         summary = (

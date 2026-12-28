@@ -22,7 +22,7 @@ def test_only_three_paper_methods_supported():
     assert canonicalize_method_name("add-gauss") == "Add-Gauss"
     assert canonicalize_method_name("clean") == "Clean"
     with pytest.raises(ValueError):
-        canonicalize_method_name("DP-Mult-Adapt")
+        canonicalize_method_name("unknown")
 
 
 def test_project_rows_l2_and_zero_row():

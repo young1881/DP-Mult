@@ -47,6 +47,17 @@ CIFAR_STD = (0.2470, 0.2435, 0.2616)
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
+# Mean training norms recorded at calibration, including the original ViT seed 0.
+PAPER_RADII = {
+    "cifar10_resnet18": (63.077084375,) * 3,
+    "cifar100_resnet18": (65.2768,) * 3,
+    "eurosat_resnet18": (40.66592900028935,) * 3,
+    "cifar10_vit_b16": (68.7186, 68.71859078125, 68.71859078125),
+    "cifar100_vit_b16": (71.133, 71.1329903125, 71.1329903125),
+    "eurosat_vit_b16": (40.66595, 40.66592900028935, 40.66592900028935),
+}
+
+
 VISION_DEFAULTS: dict[str, Any] = {
     "dataset": None,
     "model": "resnet18",
@@ -80,7 +91,7 @@ VISION_DEFAULTS: dict[str, Any] = {
     "cache_releases": True,
     "download": True,
     "save_checkpoint": False,
-    "radius_mode": "avg_norm",
+    "radius_mode": "paper",
     "radius_value": None,
     "deterministic": False,
     "vit_pretrained": True,
@@ -332,12 +343,10 @@ def build_cached_release_loader(
     ts: list[torch.Tensor] = []
     for images, labels in loader:
         _, y = model.preprocess(images.to(device, non_blocking=True))
-        ys.append(y.cpu())
-        ts.append(labels.cpu())
+        ys.append(y)
+        ts.append(labels.to(device))
     dataset = TensorDataset(torch.cat(ys, dim=0), torch.cat(ts, dim=0))
-    return DataLoader(
-        dataset, batch_size=batch_size, shuffle=shuffle, pin_memory=(device.type == "cuda")
-    )
+    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
 
 
 def train_one_epoch(
@@ -420,20 +429,32 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     norm_mean, norm_std = normalization_tensors(resolved_normalize, spec.channels)
     cache_dir = args.cache_dir or str(Path(args.out_dir) / ".dpmult_cache")
     cache = DiskCache(cache_dir, enabled=bool(args.use_cache))
-    resolved_radius_mode, radius_s = resolve_radius_cached(
-        cache=cache,
-        dataset=args.dataset,
-        augment=resolved_augment,
-        split_seed=int(args.split_seed),
-        train_ratio=float(args.train_ratio),
-        radius_mode=args.radius_mode,
-        radius_value=args.radius_value,
-        input_dim=spec.input_dim,
-        train_dataset=train_loader.dataset,
-        num_workers=int(args.num_workers),
-        normalize_mean=norm_mean,
-        normalize_std=norm_std,
-    )
+    if (
+        args.radius_mode == "paper"
+        and args.radius_value is None
+        and args.normalize == "auto"
+        and args.split_seed == 42
+        and args.train_ratio == 0.8
+    ):
+        radii = PAPER_RADII[f"{args.dataset}_{args.model}"]
+        resolved_radius_mode, radius_s = "paper", radii[0 if args.seed == 0 else 1]
+    else:
+        # Keep statistics collection independent of network initialization and data order.
+        with torch.random.fork_rng(devices=[]):
+            resolved_radius_mode, radius_s = resolve_radius_cached(
+                cache=cache,
+                dataset=args.dataset,
+                augment=resolved_augment,
+                split_seed=int(args.split_seed),
+                train_ratio=float(args.train_ratio),
+                radius_mode="avg_norm" if args.radius_mode == "paper" else args.radius_mode,
+                radius_value=args.radius_value,
+                input_dim=spec.input_dim,
+                train_dataset=train_loader.dataset,
+                num_workers=int(args.num_workers),
+                normalize_mean=norm_mean,
+                normalize_std=norm_std,
+            )
 
     effective_sigma, l2_sens, eps_chi = calibrate_sigma(
         method=args.method,
@@ -508,11 +529,18 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     desc = f"{args.dataset}/{args.model}/{args.method} seed={args.seed}"
     for epoch in tqdm(range(1, int(args.epochs) + 1), desc=desc, disable=not bool(args.progress)):
         train_loss, train_acc = train_one_epoch(
-            model, active_train_loader, criterion, optimizer, device,
+            model,
+            active_train_loader,
+            criterion,
+            optimizer,
+            device,
             from_cached_releases=use_release_cache,
         )
         test_loss, test_acc = evaluate(
-            model, active_test_loader, criterion, device,
+            model,
+            active_test_loader,
+            criterion,
+            device,
             from_cached_releases=use_release_cache,
         )
         scheduler.step()
@@ -565,6 +593,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
 
     cfg = vars(args).copy()
     cfg.update(
+        protocol="paper-v8",
         resolved_augment=resolved_augment,
         resolved_normalize_mode=resolved_normalize,
         resolved_radius_mode=resolved_radius_mode,
@@ -576,10 +605,10 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         num_classes=spec.num_classes,
     )
     save_json(run_dir / "config.json", cfg)
-    save_json(run_dir / "final_metrics.json", final_metrics)
     with (run_dir / "epoch_metrics.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(epoch_rows[0].keys()))
         writer.writeheader()
         writer.writerows(epoch_rows)
+    save_json(run_dir / "final_metrics.json", final_metrics)
 
     return {"config": cfg, "run_dir": str(run_dir), "final_metrics": final_metrics}

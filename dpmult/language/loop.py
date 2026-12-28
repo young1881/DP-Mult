@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import math
 import time
 from typing import Any
@@ -38,8 +39,6 @@ LANGUAGE_DEFAULTS: dict[str, Any] = {
     "weight_decay": 0.01,
     "warmup_ratio": 0.1,
     "max_grad_norm": 1.0,
-    "val_ratio": 0.1,
-    "split_seed": 42,
     "radius_s": 1.0,
     "device": "cuda",
     "out_dir": "./results/language",
@@ -54,6 +53,12 @@ def merge_language_config(config: dict[str, Any]) -> argparse.Namespace:
     merged = LANGUAGE_DEFAULTS.copy()
     merged.update(config)
     return argparse.Namespace(**merged)
+
+
+def seed_for(*parts) -> int:
+    """Recreate the independent RNG streams used for the archived language runs."""
+    digest = hashlib.sha256("|".join(map(str, parts)).encode()).digest()
+    return int.from_bytes(digest[:8], "little") % (2**63 - 1)
 
 
 def lr_scale(step: int, total_steps: int, warmup_ratio: float) -> float:
@@ -129,8 +134,6 @@ def run_language_experiment(
     if splits is None:
         splits = prepare_text_splits(
             spec,
-            val_ratio=float(args.val_ratio),
-            split_seed=int(args.split_seed),
             radius=radius_s,
             device=device,
             local_files_only=bool(args.local_files_only),
@@ -139,6 +142,14 @@ def run_language_experiment(
     train_x, train_y = splits.train_x.to(device), splits.train_y.to(device)
     val_x, val_y = splits.val_x.to(device), splits.val_y.to(device)
     test_x, test_y = splits.test_x.to(device), splits.test_y.to(device)
+
+    task = spec.archive_name
+    frontend = "ag12" if task == "cnn" else task
+    network_task = "ag" if task.startswith("ag") else task
+    torch.manual_seed(seed_for("network", spec.architecture, network_task, args.seed))
+
+    def stream(name, target=device):
+        return torch.Generator(device=target).manual_seed(seed_for(frontend, args.seed, name))
 
     model = build_text_backend(
         spec,
@@ -150,6 +161,7 @@ def run_language_experiment(
         input_dim=spec.input_dim,
         sigma=effective_sigma,
         clip_norm_c=radius_s,
+        generator=stream("C", "cpu"),
     ).to(device)
 
     # Algorithm 1: cache one release per record for Clean and fixed DP-Mult.
@@ -164,14 +176,17 @@ def run_language_experiment(
 
     base_lr = float(args.lr) if args.lr is not None else spec.default_lr
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=base_lr, weight_decay=float(args.weight_decay)
+        model.parameters(),
+        lr=base_lr,
+        weight_decay=float(args.weight_decay),
+        fused=device.type == "cuda",
     )
     batch_size = int(args.batch_size)
     steps_per_epoch = math.ceil(len(train_x) / batch_size)
     total_steps = steps_per_epoch * int(args.epochs)
 
-    train_gen = torch.Generator(device=device).manual_seed(int(args.seed) + 1000)
-    eval_gen = torch.Generator(device=device).manual_seed(int(args.seed) + 2000)
+    train_gen = stream("train")
+    eval_gen = stream("val")
 
     run_root = ensure_dir(args.out_dir)
     run_name = args.run_name or make_run_name(
@@ -194,7 +209,9 @@ def run_language_experiment(
         model.train()
         order = torch.randperm(
             len(train_x),
-            generator=torch.Generator().manual_seed(int(args.seed) * 100 + epoch),
+            generator=torch.Generator().manual_seed(
+                seed_for("batch", spec.split_name, args.seed, epoch, "train")
+            ),
         ).to(device)
         for ix in order.split(batch_size):
             optimizer.zero_grad(set_to_none=True)
@@ -211,9 +228,7 @@ def run_language_experiment(
             optimizer.step()
             step += 1
 
-        val_metrics = evaluate_split(
-            model, obfuscator, val_x, val_y, val_cache, generator=eval_gen
-        )
+        val_metrics = evaluate_split(model, obfuscator, val_x, val_y, val_cache, generator=eval_gen)
         if val_metrics["accuracy"] > best_val_acc:
             best_val_acc = val_metrics["accuracy"]
             best_epoch = epoch
@@ -226,7 +241,7 @@ def run_language_experiment(
         )
 
     test_metrics = evaluate_split(
-        model, obfuscator, test_x, test_y, test_cache, generator=eval_gen
+        model, obfuscator, test_x, test_y, test_cache, generator=stream("test"), batch_size=32
     )
     elapsed = time.time() - t0
 
@@ -264,6 +279,7 @@ def run_language_experiment(
 
     cfg = vars(args).copy()
     cfg.update(
+        protocol="paper-v8",
         input_dim=spec.input_dim,
         seq_len=spec.seq_len,
         hidden_dim=spec.hidden_dim,
@@ -274,10 +290,10 @@ def run_language_experiment(
         resolved_lr=base_lr,
     )
     save_json(run_dir / "config.json", cfg)
-    save_json(run_dir / "final_metrics.json", final_metrics)
     with (run_dir / "epoch_metrics.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(epoch_rows[0].keys()))
         writer.writeheader()
         writer.writerows(epoch_rows)
+    save_json(run_dir / "final_metrics.json", final_metrics)
 
     return {"config": cfg, "run_dir": str(run_dir), "final_metrics": final_metrics}

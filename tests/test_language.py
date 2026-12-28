@@ -10,7 +10,7 @@ from dpmult.language.data import (
     PreparedTextSplits,
     encode_full_document_features,
     encode_window_features,
-    filter_and_deduplicate_windows,
+    paper_indices,
 )
 from dpmult.language.loop import run_language_experiment
 from dpmult.language.models import TEXT_TASKS, build_text_backend, get_text_task
@@ -34,28 +34,23 @@ def test_text_task_registry_matches_paper():
     assert get_text_task("imdb_dan").input_dim == 768
 
 
-def test_window_filtering_and_deduplication():
-    train = np.array(
-        [
-            [500, 501, 502],
-            [500, 501, 502],  # duplicate -> dropped
-            [600, 601, 602],  # matches test -> dropped
-            [700, 0, 702],    # forbidden pad 0 -> dropped
-            [800, 100, 802],  # forbidden [UNK] 100 -> dropped
-            [900, 901, 902],
-            [910, 911, 912],
-            [920, 921, 922],
-        ],
-        dtype=np.int32,
-    )
-    train_y = np.zeros(len(train), dtype=np.int64)
-    test = np.array([[600, 601, 602], [600, 601, 602], [610, 611, 612]], dtype=np.int32)
-    test_y = np.zeros(len(test), dtype=np.int64)
-
-    splits = filter_and_deduplicate_windows(train, train_y, test, test_y, val_ratio=0.25)
-    assert len(splits["train"]) + len(splits["val"]) == 4  # rows 0, 5, 6, 7
-    assert len(splits["test"]) == 3
-    assert len(splits["risk"]) == 2  # deduplicated test windows
+def test_paper_splits():
+    sizes = {
+        "ag12": (101368, 11264, 7600),
+        "imdb24": (18574, 2064, 24989),
+        "agfull": (108000, 12000, 7600),
+        "imdbfull": (22500, 2500, 25000),
+    }
+    for spec in TEXT_TASKS.values():
+        ix = paper_indices(spec)
+        assert tuple(len(ix[k]) for k in ("train", "val", "test")) == sizes[spec.split_name]
+        assert not np.intersect1d(ix["train"], ix["val"]).size
+    ix = paper_indices(get_text_task("ag_tiny12"))
+    assert len(ix["risk"]) == 7590 and np.isin(ix["risk"], ix["test"]).all()
+    assert not np.intersect1d(ix["public"], np.r_[ix["train"], ix["val"]]).size
+    assert not np.intersect1d(ix["paired"], ix["unpaired"]).size
+    for key in ("paired", "unpaired"):
+        assert len(ix[key]) == 4096 and np.isin(ix[key], ix["train"]).all()
 
 
 def test_window_and_full_doc_encoders_and_backends():

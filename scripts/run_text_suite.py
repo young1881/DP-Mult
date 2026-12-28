@@ -70,25 +70,29 @@ def main(argv: list[str] | None = None) -> None:
 
     jobs = build_text_grid()
     if args.dry_run:
-        print(json.dumps({"total_runs": len(jobs), "sample": jobs[:6]}, indent=2))
+        print(json.dumps({"total_runs": len(jobs), "jobs": jobs}, indent=2))
         return
 
     from dpmult.language.data import prepare_text_splits
     from dpmult.language.loop import run_language_experiment
     from dpmult.language.models import get_text_task
+    from dpmult.utils import is_complete
 
-    cached_splits = {}
+    cached_task = None
+
     for idx, job in enumerate(jobs, start=1):
         eps_tag = "clean" if job["epsilon"] is None else f"eps{job['epsilon']}"
         run_name = f"{job['task_name']}_{job['method']}_{eps_tag}_seed{job['seed']}"
-        if (args.out_dir / run_name / "final_metrics.json").exists():
+        run_dir = args.out_dir / run_name
+        if is_complete(run_dir, job):
             print(f"[{idx}/{len(jobs)}] skip completed {run_name}")
             continue
-        if job["task_name"] not in cached_splits:
+        if job["task_name"] != cached_task:
             spec = get_text_task(job["task_name"])
-            cached_splits[job["task_name"]] = prepare_text_splits(
+            splits = prepare_text_splits(
                 spec, device=args.device, local_files_only=args.local_files_only
             )
+            cached_task = spec.name
         print(f"[{idx}/{len(jobs)}] running {run_name}")
         run_language_experiment(
             {
@@ -103,7 +107,7 @@ def main(argv: list[str] | None = None) -> None:
                 "save_checkpoint": job["save_checkpoint"],
                 "local_files_only": args.local_files_only,
             },
-            splits=cached_splits[job["task_name"]],
+            splits=splits,
         )
 
 

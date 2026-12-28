@@ -112,16 +112,19 @@ def main(argv: list[str] | None = None) -> None:
 
     jobs = build_vision_grid(include_noaug=not args.no_noaug)
     if args.dry_run:
-        print(json.dumps({"total_runs": len(jobs), "sample": jobs[:6]}, indent=2))
+        print(json.dumps({"total_runs": len(jobs), "jobs": jobs}, indent=2))
         return
 
     from dpmult.vision.loop import run_experiment
+
+    from dpmult.utils import is_complete
 
     for idx, job in enumerate(jobs, start=1):
         sub_dir = args.out_dir / job["group"]
         eps_tag = "clean" if job["epsilon"] is None else f"eps{job['epsilon']}"
         run_name = f"{job['dataset']}_{job['model']}_{job['method']}_{eps_tag}_seed{job['seed']}"
-        if (sub_dir / run_name / "final_metrics.json").exists():
+        run_dir = sub_dir / run_name
+        if is_complete(run_dir, job):
             print(f"[{idx}/{len(jobs)}] skip completed {run_name}")
             continue
         print(f"[{idx}/{len(jobs)}] running {run_name}")
