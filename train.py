@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     vision.add_argument("--data-root", default="./data")
     vision.add_argument("--no-download", dest="download", action="store_false")
-    vision.add_argument("--num-workers", type=int, default=2)
+    vision.add_argument("--num-workers", type=int, default=None)
     vision.add_argument("--radius-value", type=float, default=None)
     vision.add_argument("--no-cache-releases", dest="cache_releases", action="store_false")
     vision.add_argument("--no-vit-pretrained", dest="vit_pretrained", action="store_false")

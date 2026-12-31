@@ -5,7 +5,7 @@ tables, and Section 6 of the paper. The main classification comparison evaluates
 fixed dense `DP-Mult` ($W = I_p + C$) against three independently resampled
 baselines (`Add-Gauss`, whole-vector `Laplace`, and `DL-LDP`) alongside the
 sphere-projected `Clean` reference across 14 configurations and 6 shared
-calibration settings (84 settings, 252 paired three-seed runs).
+calibration settings (84 settings, 252 within-seed comparisons).
 
 ## Files
 
@@ -31,3 +31,14 @@ and `imdbfull` correspond to `ag_tiny12`, `ag_mini12`, `ag_cnn12`, `ag_dan`,
 control files, `static_mult`, `add_gauss`, and `no_noise` denote `DP-Mult`,
 `Add-Gauss`, and `Clean`. Each classification row reuses the `Clean` baseline
 for the same task and seed across budgets.
+
+
+The shared diameter budgets are 100, 500, 1,000, 2,000, 3,000 and 5,000.
+The classification and calibration files use the original Gaussian reference
+radius as the common reporting axis. For ViT seed 0 the two additional baselines
+use the higher-precision radius recorded for seed 1 of the same task.
+The `dlldp_adapt` column is the range-adjusted DL-LDP baseline.
+A setting win compares three-seed means. A seed win compares individual scores
+at the same task, budget and seed. Both require a strict lead over all three
+resampled baselines. Gains and their sample standard deviations use paired
+differences against Add-Gauss.

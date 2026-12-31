@@ -30,7 +30,17 @@ from dpmult.obfuscators import (
     build_obfuscator,
     canonicalize_method_name,
 )
-from dpmult.utils import ensure_dir, make_run_name, save_json, set_seed
+from dpmult.utils import (
+    BASELINE_KEYS,
+    PAPER_PROTOCOL,
+    budget_key,
+    effective_delta,
+    mechanism_metadata,
+    ensure_dir,
+    make_run_name,
+    save_json,
+    set_seed,
+)
 
 LANGUAGE_DEFAULTS: dict[str, Any] = {
     "task_name": "ag_tiny12",
@@ -111,6 +121,9 @@ def run_language_experiment(
     if args.method is None:
         raise ValueError("method must be provided.")
     args.method = canonicalize_method_name(args.method)
+    if args.method == "Clean" and args.epsilon is not None:
+        raise ValueError("Omit epsilon for the Clean reference.")
+    delta = effective_delta(args.method, args.delta)
     spec = get_text_task(args.task_name)
 
     set_seed(int(args.seed), deterministic=bool(args.deterministic))
@@ -120,7 +133,7 @@ def run_language_experiment(
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
 
-    radius_s = float(args.radius_s)
+    radius_s = float(getattr(args, "release_radius_s", args.radius_s))
     model_input_radius = math.sqrt(float(spec.input_dim)) * radius_s
     if args.method == "Clean":
         effective_sigma, l2_sens, eps_chi, release_eps_chi = 0.0, None, None, None
@@ -161,8 +174,18 @@ def run_language_experiment(
     network_task = "ag" if task.startswith("ag") else task
     torch.manual_seed(seed_for("network", spec.architecture, network_task, args.seed))
 
+    stream_key = (frontend, args.seed)
+    if args.method in BASELINE_KEYS:
+        stream_key = (
+            "F2",
+            frontend,
+            BASELINE_KEYS[args.method],
+            budget_key(args.epsilon),
+            args.seed,
+        )
+
     def stream(name, target=device):
-        return torch.Generator(device=target).manual_seed(seed_for(frontend, args.seed, name))
+        return torch.Generator(device=target).manual_seed(seed_for(*stream_key, name))
 
     model = build_text_backend(
         spec,
@@ -210,7 +233,7 @@ def run_language_experiment(
         method=args.method,
         seed=int(args.seed),
         epsilon=args.epsilon,
-        delta=float(args.delta) if args.epsilon is not None else None,
+        delta=delta,
     )
     run_dir = ensure_dir(run_root / run_name)
 
@@ -237,9 +260,7 @@ def run_language_experiment(
             if train_cache is not None:
                 rel = train_cache[ix]
             elif isinstance(obfuscator, DLLDPObfuscator):
-                rel = obfuscator(
-                    train_x[ix], generator=train_gen, dropout_generator=dropout_gen
-                )
+                rel = obfuscator(train_x[ix], generator=train_gen, dropout_generator=dropout_gen)
             else:
                 rel = obfuscator(train_x[ix], generator=train_gen)
             loss = F.cross_entropy(model(rel), train_y[ix])
@@ -283,12 +304,12 @@ def run_language_experiment(
         "method": args.method,
         "seed": int(args.seed),
         "epsilon": args.epsilon,
-        "delta": float(args.delta) if args.epsilon is not None else None,
+        "delta": delta,
         "epsilon_chi": eps_chi,
         "release_epsilon_chi": release_eps_chi,
         "radius_s": model_input_radius,
         "release_radius_s": radius_s,
-        "effective_sigma": effective_sigma,
+        **mechanism_metadata(args.method, effective_sigma),
         "best_epoch": best_epoch,
         "best_val_acc": best_val_acc,
         "final_val_acc": epoch_rows[-1]["val_acc"],
@@ -301,15 +322,25 @@ def run_language_experiment(
 
     cfg = vars(args).copy()
     cfg.update(
-        protocol="paper-v8",
+        protocol=PAPER_PROTOCOL,
+        delta=delta,
         input_dim=spec.input_dim,
         seq_len=spec.seq_len,
         hidden_dim=spec.hidden_dim,
         num_classes=spec.num_classes,
-        l2_sensitivity=l2_sens,
-        effective_sigma=effective_sigma,
+        l2_sensitivity=l2_sens if args.method in ("Add-Gauss", "DP-Mult") else None,
+        l1_sensitivity=2 * math.sqrt(spec.input_dim) * radius_s
+        if args.method == "Laplace"
+        else None,
+        **mechanism_metadata(args.method, effective_sigma),
         epsilon_chi=eps_chi,
         resolved_lr=base_lr,
+        radius_s=model_input_radius,
+        release_radius_s=radius_s,
+        release_epsilon_chi=release_eps_chi,
+        noise_stream_seeds={
+            k: seed_for(*stream_key, k) for k in ("train", "val", "test", "input_dropout")
+        },
     )
     save_json(run_dir / "config.json", cfg)
     with (run_dir / "epoch_metrics.csv").open("w", newline="", encoding="utf-8") as f:

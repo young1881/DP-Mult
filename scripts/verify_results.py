@@ -82,6 +82,25 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
     )
     lhs = runs.set_index(keys).sort_index()
     rhs = audit.set_index(keys).sort_index()
+    dims = dict(zip(text_tasks, (1536, 3072, 1536, 768, 3072, 6144, 3072, 768), strict=True))
+    dims.update(dict.fromkeys(vision_tasks, 3072))
+    for frame in (runs, audit):
+        check(frame.p.eq(frame.task.map(dims)).all(), "input dimension")
+        check(
+            frame.modality.eq(np.where(frame.task.isin(text_tasks), "text", "vision")).all(),
+            "task modality",
+        )
+    close(lhs[score_cols], rhs[score_cols], "classification vs calibration scores")
+    close(lhs.release_radius, rhs.release_s, "release radius")
+    close(lhs.release_epsilon_chi, rhs.release_epsilon_chi, "release budget")
+    close(audit.release_s, np.where(audit.modality == "text", 1, audit.s), "release scale")
+    close(audit.release_diameter, 2 * audit.release_s, "release diameter")
+    close(audit.release_epsilon_chi, audit.epsilon / audit.release_diameter, "release calibration")
+    close(
+        audit.display,
+        np.where(audit.modality == "text", audit.epsilon_chi.round(2), audit.epsilon_chi.round(1)),
+        "display budget",
+    )
     close(lhs.radius, rhs.s, "classification radius")
     close(lhs.epsilon_chi, rhs.epsilon_chi, "classification budget")
     check((audit.s > 0).all(), "Nonpositive radius")
@@ -147,7 +166,9 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
         "Strongest resampled baseline counts",
     )
     dan_agg = agg[agg["task"].isin(["agfull", "imdbfull"])]
-    check(len(dan_agg) == 12 and (dan_agg["clean"] - dan_agg["fix"] < 1.0).all(), "DAN < 1 pp")
+    check(
+        len(dan_agg) == 12 and ((dan_agg["clean"] - dan_agg["fix"]).abs() < 1.0).all(), "DAN < 1 pp"
+    )
     ag12_mean_gain = float(runs[runs["task"] == "ag12"]["gain"].mean())
     check(abs(round(ag12_mean_gain, 2) - 9.89) < 1e-12, "AG News Tiny-12 six-budget gain mean")
 
@@ -205,6 +226,7 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
         {(*p, s) for p, s in product(protocols, seeds)},
         "text recovery",
     )
+    close(trec.release_epsilon_chi, trec.epsilon / 2, "text recovery release budget")
     check(trec.text_p.eq(1536).all(), "text recovery dimension")
     close(trec.epsilon / (2 * np.sqrt(trec.text_p)), trec.epsilon_chi, "text recovery budget")
     check(

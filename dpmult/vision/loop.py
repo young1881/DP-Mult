@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import math
 import time
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, RandomSampler, TensorDataset
 from tqdm import tqdm
 
 from dpmult import privacy
@@ -33,7 +34,18 @@ from dpmult.obfuscators import (
     build_obfuscator,
     canonicalize_method_name,
 )
-from dpmult.utils import ensure_dir, make_run_name, project_rows_l2, save_json, set_seed
+from dpmult.utils import (
+    BASELINE_KEYS,
+    PAPER_PROTOCOL,
+    budget_key,
+    effective_delta,
+    mechanism_metadata,
+    ensure_dir,
+    make_run_name,
+    project_rows_l2,
+    save_json,
+    set_seed,
+)
 from dpmult.vision.data import compute_average_l2_norm, create_dataloaders
 from dpmult.vision.models import (
     build_model,
@@ -66,8 +78,8 @@ VISION_DEFAULTS: dict[str, Any] = {
     "seed": 0,
     "epochs": None,  # resolved to 150 (ResNet-18) or 20 (ViT-B/16)
     "batch_size": 128,
-    "test_batch_size": 256,
-    "num_workers": 2,
+    "test_batch_size": None,
+    "num_workers": None,
     "split_seed": 42,
     "train_ratio": 0.8,
     "augment": "auto",  # basic for CIFAR, none for EuroSAT
@@ -139,6 +151,7 @@ class ObfuscatedClassifier(nn.Module):
         super().__init__()
         self.classifier = classifier
         self.obfuscator = obfuscator
+        self.release_rng = {}
         self.radius = float(radius)
         self.image_shape = image_shape
         self.normalize_mode = normalize_mode
@@ -154,7 +167,7 @@ class ObfuscatedClassifier(nn.Module):
     def preprocess(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         flat = self._normalize_images(images).reshape(images.size(0), -1)
         x_tilde = project_rows_l2(flat, radius=self.radius)
-        y = self.obfuscator(x_tilde)
+        y = self.obfuscator(x_tilde, **self.release_rng)
         return x_tilde, y
 
     def classify_release(self, y_flat: torch.Tensor) -> torch.Tensor:
@@ -276,7 +289,7 @@ def calibrate_sigma(
         param = privacy.dpmult_sigma(epsilon, delta, radius_s=radius_s)
     else:
         raise ValueError(f"Unsupported method: {method}")
-    return float(param), l2_sens, eps_chi
+    return float(param), l2_sens if method in ("Add-Gauss", "DP-Mult") else None, eps_chi
 
 
 def build_optimizer(args: argparse.Namespace, model: ObfuscatedClassifier) -> torch.optim.Optimizer:
@@ -400,14 +413,64 @@ def evaluate(
     return loss_meter.avg, acc_meter.avg
 
 
+def baseline_seeds(args, epoch, split):
+    """Replay the independent per-epoch streams used by the two new vision baselines."""
+
+    def stream(*parts):
+        digest = hashlib.sha256("|".join(map(str, parts)).encode()).digest()
+        return int.from_bytes(digest[:8], "little") % (2**63)
+
+    task = f"{args.dataset}_{args.model}"
+    prefix = f"F2_{task}_{BASELINE_KEYS[args.method]}"
+    run = f"{prefix}_e{budget_key(args.epsilon)}_s{args.seed}"
+    seeds = {k: stream(run, epoch, split, k) for k in ("noise", "input_dropout")}
+    for k in ("order", "augment", "model_dropout"):
+        seeds[k] = stream(task, args.seed, epoch, split, k)
+    if task == "cifar100_resnet18" and split == "train":
+        seeds["order"] = seeds["augment"] = args.seed * 1000000 + epoch + 7777
+    return seeds
+
+
+def baseline_loader(args, model, loader, device, epoch, split):
+    seeds = baseline_seeds(args, epoch, split)
+    model.release_rng = {"generator": torch.Generator(device=device).manual_seed(seeds["noise"])}
+    if args.method == "DL-LDP":
+        model.release_rng["dropout_generator"] = torch.Generator(device=device).manual_seed(
+            seeds["input_dropout"]
+        )
+    if device.type == "cuda":
+        torch.cuda.manual_seed(seeds["model_dropout"])
+    order = torch.Generator().manual_seed(seeds["order"])
+    train = split == "train"
+    if train and args.dataset == "cifar100" and args.model == "resnet18":
+        # The original sampler shared its first draw with the worker initializer.
+        torch.empty((), dtype=torch.int64).random_(generator=order)
+    return DataLoader(
+        loader.dataset,
+        batch_size=loader.batch_size,
+        sampler=RandomSampler(loader.dataset, generator=order) if train else None,
+        generator=torch.Generator().manual_seed(seeds["augment"]),
+        num_workers=loader.num_workers,
+        pin_memory=loader.pin_memory,
+    )
+
+
 def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any]:
     args = merge_config_with_defaults(config) if isinstance(config, dict) else config
     if args.dataset is None or args.method is None:
         raise ValueError("dataset and method must be provided.")
     args.method = canonicalize_method_name(args.method)
+    if args.method == "Clean" and args.epsilon is not None:
+        raise ValueError("Omit epsilon for the Clean reference.")
+    delta = effective_delta(args.method, args.delta)
     if args.epochs is None:
         args.epochs = 20 if is_vit_model_name(args.model) else 150
 
+    if args.test_batch_size is None:
+        args.test_batch_size = 128 if args.model == "vit_b16" or args.dataset == "eurosat" else 256
+    if args.num_workers is None:
+        workers = {"cifar10": 8, "cifar100": 3, "eurosat": 0}
+        args.num_workers = 4 if args.model == "vit_b16" else workers[args.dataset]
     set_seed(args.seed, deterministic=bool(args.deterministic))
     device = resolve_device(args.device)
     if device.type == "cuda":
@@ -441,7 +504,10 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         and args.train_ratio == 0.8
     ):
         radii = PAPER_RADII[f"{args.dataset}_{args.model}"]
-        resolved_radius_mode, radius_s = "paper", radii[0 if args.seed == 0 else 1]
+        resolved_radius_mode, radius_s = (
+            "paper",
+            radii[0 if args.seed == 0 and args.method not in BASELINE_KEYS else 1],
+        )
     else:
         # Keep statistics collection independent of network initialization and data order.
         with torch.random.fork_rng(devices=[]):
@@ -463,7 +529,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     effective_sigma, l2_sens, eps_chi = calibrate_sigma(
         method=args.method,
         epsilon=args.epsilon,
-        delta=float(args.delta),
+        delta=delta,
         radius_s=radius_s,
         input_dim=spec.input_dim,
     )
@@ -516,15 +582,15 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         method=args.method,
         seed=int(args.seed),
         epsilon=args.epsilon,
-        delta=float(args.delta) if args.epsilon is not None else None,
+        delta=delta,
     )
     run_dir = ensure_dir(run_root / run_name)
 
     sample_images, _ = next(iter(test_loader))
     sample_images = sample_images[: min(256, sample_images.size(0))].to(device)
     with torch.no_grad():
-        _, aux = model(sample_images, return_aux=True)
-        rel_dist = relative_distortion(aux["x_tilde"], aux["y"])
+        projected, released = model.preprocess(sample_images)
+        rel_dist = relative_distortion(projected, released)
 
     epoch_rows: list[dict[str, Any]] = []
     best_test_acc = -1.0
@@ -533,6 +599,8 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
 
     desc = f"{args.dataset}/{args.model}/{args.method} seed={args.seed}"
     for epoch in tqdm(range(1, int(args.epochs) + 1), desc=desc, disable=not bool(args.progress)):
+        if args.method in BASELINE_KEYS:
+            active_train_loader = baseline_loader(args, model, train_loader, device, epoch, "train")
         train_loss, train_acc = train_one_epoch(
             model,
             active_train_loader,
@@ -541,6 +609,8 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
             device,
             from_cached_releases=use_release_cache,
         )
+        if args.method in BASELINE_KEYS:
+            active_test_loader = baseline_loader(args, model, test_loader, device, epoch, "test")
         test_loss, test_acc = evaluate(
             model,
             active_test_loader,
@@ -581,10 +651,10 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         "method": args.method,
         "seed": int(args.seed),
         "epsilon": args.epsilon,
-        "delta": float(args.delta) if args.epsilon is not None else None,
+        "delta": delta,
         "epsilon_chi": eps_chi,
         "radius_s": radius_s,
-        "effective_sigma": effective_sigma,
+        **mechanism_metadata(args.method, effective_sigma),
         "best_epoch": best_epoch,
         "best_test_acc": best_test_acc,
         "final_test_acc": epoch_rows[-1]["test_acc"],
@@ -598,13 +668,17 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
 
     cfg = vars(args).copy()
     cfg.update(
-        protocol="paper-v8",
+        protocol=PAPER_PROTOCOL,
+        delta=delta,
         resolved_augment=resolved_augment,
         resolved_normalize_mode=resolved_normalize,
         resolved_radius_mode=resolved_radius_mode,
         privacy_radius_s=radius_s,
-        l2_sensitivity=l2_sens,
-        effective_sigma=effective_sigma,
+        l2_sensitivity=l2_sens if args.method in ("Add-Gauss", "DP-Mult") else None,
+        l1_sensitivity=2 * math.sqrt(spec.input_dim) * radius_s
+        if args.method == "Laplace"
+        else None,
+        **mechanism_metadata(args.method, effective_sigma),
         epsilon_chi=eps_chi,
         input_dim=spec.input_dim,
         num_classes=spec.num_classes,

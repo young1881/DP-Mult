@@ -129,10 +129,10 @@ def test_verifier_rejects_duplicate_seed_under_optimization(tmp_path):
 
 
 def test_suite_completion_requires_recovery_inputs(tmp_path):
-    from dpmult.utils import is_complete
+    from dpmult.utils import PAPER_PROTOCOL, is_complete
 
     job = dict(method="DP-Mult", seed=0, epsilon=1000, save_checkpoint=True)
-    cfg = dict(job, epochs=6, protocol="paper-v8", delta=1e-5)
+    cfg = dict(job, epochs=6, protocol=PAPER_PROTOCOL, delta=1e-5)
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     (tmp_path / "final_metrics.json").write_text('{"final_test_acc":0.65}')
     (tmp_path / "epoch_metrics.csv").write_text("epoch,val_acc\n6,0.65")
@@ -140,3 +140,6 @@ def test_suite_completion_requires_recovery_inputs(tmp_path):
     (tmp_path / "checkpoint_final.pt").write_bytes(b"fixture")
     assert is_complete(tmp_path, job)
     assert not is_complete(tmp_path, dict(job, seed=1))
+    cfg["protocol"] = "paper-v8"
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    assert not is_complete(tmp_path, job)

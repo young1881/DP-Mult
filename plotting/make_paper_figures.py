@@ -334,7 +334,8 @@ def _pm(series: pd.Series, *, signed: bool = False) -> str:
     assert len(series) == 3
     m, sd = series.mean(), series.std()
     fmt = f"{m:+.2f}" if signed else f"{m:.2f}"
-    return f"${fmt}\\pm {sd:.2f}$"
+    space = " " if signed else ""
+    return f"${fmt}{space}\\pm {sd:.2f}$"
 
 
 def _fmt_perturbed(vals: list[float]) -> list[str]:

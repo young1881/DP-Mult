@@ -169,41 +169,6 @@ def is_vit_model_name(model_name: str) -> bool:
     return _normalize_model_name(model_name) == "vit_b16"
 
 
-def _resolve_vit_timm_name(pretrained: bool = True) -> str:
-    """Pick an available ViT-B/16 checkpoint from the installed timm version.
-
-    timm renames its pretrained tags between releases, so the preferred names
-    are tried in order before falling back to a wildcard match.
-    """
-    try:
-        import timm
-    except ImportError as exc:
-        raise ImportError("timm is required for vit_b16. Install it via: pip install timm") from exc
-
-    preferred = [
-        "vit_base_patch16_224.augreg_in21k_ft_in1k",
-        "vit_base_patch16_224.orig_in21k_ft_in1k",
-        "vit_base_patch16_224.orig_in21k",
-        "vit_base_patch16_224.augreg2_in21k_ft_in1k",
-        "vit_base_patch16_224",
-    ]
-
-    available = set(timm.list_models(pretrained=pretrained))
-    for candidate in preferred:
-        if candidate in available:
-            return candidate
-
-    wildcard = timm.list_models("vit_base_patch16_224*", pretrained=pretrained)
-    if len(wildcard) > 0:
-        return wildcard[0]
-
-    fallback = timm.list_models("vit_base_patch16_224*", pretrained=False)
-    if len(fallback) > 0:
-        return fallback[0]
-
-    raise ValueError("No ViT-B/16 checkpoint was found in the installed timm version.")
-
-
 def build_model(
     model_name: str,
     in_channels: int,
@@ -222,7 +187,7 @@ def build_model(
         import timm
     except ImportError as exc:
         raise ImportError("timm is required for vit_b16. Install it via: pip install timm") from exc
-    timm_name = _resolve_vit_timm_name(pretrained=vit_pretrained)
+    timm_name = "vit_base_patch16_224.augreg_in21k_ft_in1k"
     timm_model = timm.create_model(
         timm_name,
         pretrained=vit_pretrained,

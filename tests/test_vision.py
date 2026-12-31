@@ -37,7 +37,7 @@ def test_vision_calibration_all_methods():
             method, epsilon=1000.0, delta=1e-5, radius_s=radius, input_dim=3072
         )
         assert param > 0.0
-        assert sens == 2.0 * radius
+        assert sens == (2.0 * radius if method in ("Add-Gauss", "DP-Mult") else None)
         assert eps_chi == 1000.0 / (2.0 * radius)
 
 
@@ -97,3 +97,60 @@ def test_obfuscated_resnet18_forward_and_cached_releases():
         assert m(images[:4]).shape == (4, 10)
         m.eval()
         assert m(images[:4]).shape == (4, 10)
+
+
+def test_archived_vision_streams():
+    from argparse import Namespace
+    from dpmult.vision.loop import baseline_seeds
+
+    args = Namespace(dataset="cifar10", model="resnet18", method="DL-LDP", epsilon=100.0, seed=0)
+    assert baseline_seeds(args, 1, "train") == {
+        "noise": 1499431395102223200,
+        "input_dropout": 1769485355388551184,
+        "model_dropout": 8975831486569397470,
+        "order": 7720986169204570228,
+        "augment": 8491511778205476936,
+    }
+    assert baseline_seeds(args, 1, "test")["noise"] == 8871860704439437192
+
+
+def test_baseline_training_and_resume(tmp_path, monkeypatch):
+    from dpmult.vision import loop
+    from dpmult.utils import is_complete
+
+    ds = TensorDataset(torch.rand(8, 3, 32, 32), torch.arange(8))
+    loader = DataLoader(ds, batch_size=4)
+    monkeypatch.setattr(
+        loop, "create_dataloaders", lambda **kwargs: (loader, loader, get_dataset_spec("cifar10"))
+    )
+    monkeypatch.setattr(
+        loop,
+        "build_model",
+        lambda **kwargs: torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(3072, 10)),
+    )
+    for method in ("Laplace", "DL-LDP"):
+        job = dict(
+            method=method,
+            epsilon=100,
+            seed=0,
+            dataset="cifar10",
+            model="resnet18",
+            epochs=1,
+            save_checkpoint=False,
+        )
+        result = loop.run_experiment(
+            dict(
+                job,
+                device="cpu",
+                out_dir=str(tmp_path),
+                run_name=method,
+                progress=False,
+                num_workers=0,
+                warmup_epochs=0,
+            )
+        )
+        metrics = result["final_metrics"]
+        assert metrics["delta"] == (0 if method == "Laplace" else 1e-5)
+        assert metrics["effective_sigma"] is None
+        assert not metrics["cached_releases"]
+        assert is_complete(tmp_path / method, job)

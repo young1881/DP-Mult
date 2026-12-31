@@ -92,6 +92,30 @@ def make_run_name(
     return name
 
 
+PAPER_PROTOCOL = "shared-84-v1"
+BASELINE_KEYS = {"Laplace": "laplace_l1", "DL-LDP": "dlldp_adapt"}
+
+
+def effective_delta(method, delta):
+    if method == "Clean":
+        return None
+    return 0.0 if method == "Laplace" else float(delta)
+
+
+def mechanism_metadata(method, parameter):
+    """Keep Gaussian standard deviation distinct from the other mechanism parameters."""
+    return {
+        "effective_sigma": parameter if method in ("Add-Gauss", "DP-Mult") else None,
+        "laplace_scale": parameter if method == "Laplace" else None,
+        "coordinate_epsilon": parameter if method == "DL-LDP" else None,
+    }
+
+
+def budget_key(epsilon):
+    """CLI floats and suite integers must select identical archived RNG streams."""
+    return int(epsilon) if float(epsilon).is_integer() else epsilon
+
+
 def is_complete(run_dir: Path, job: dict[str, Any]) -> bool:
     """Require the final report, training log and any checkpoint needed by recovery."""
     required = ["config.json", "epoch_metrics.csv", "final_metrics.json"]
@@ -105,8 +129,8 @@ def is_complete(run_dir: Path, job: dict[str, Any]) -> bool:
         return (
             isinstance(cfg, dict)
             and isinstance(metrics, dict)
-            and cfg.get("protocol") == "paper-v8"
-            and cfg.get("delta") == 1e-5
+            and cfg.get("protocol") == PAPER_PROTOCOL
+            and cfg.get("delta") == effective_delta(job["method"], 1e-5)
             and "final_test_acc" in metrics
             and cfg.get("epochs") == job.get("epochs", 6)
             and all(cfg.get(k) == v for k, v in job.items() if k != "group")

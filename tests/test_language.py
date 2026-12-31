@@ -132,3 +132,12 @@ def test_language_loop_smoke_all_mechanisms(tmp_path):
         )
         assert res["final_metrics"]["cached_releases"] is False
         assert math.isclose(res["final_metrics"]["epsilon_chi"], expected_eps_chi, rel_tol=1e-12)
+        cfg = res["config"]
+        assert cfg["radius_s"] == math.sqrt(spec.input_dim) and cfg["release_radius_s"] == 1
+        assert cfg["delta"] == res["final_metrics"]["delta"]
+        if method == "DL-LDP":
+            assert cfg["noise_stream_seeds"]["train"] == 4528328733498117273
+            assert cfg["coordinate_epsilon"] > 0 and cfg["delta"] == 1e-5
+        if method == "Laplace":
+            assert cfg["delta"] == 0 and cfg["l2_sensitivity"] is None
+            assert math.isclose(cfg["laplace_scale"], 2 * math.sqrt(spec.input_dim) / 1000)
