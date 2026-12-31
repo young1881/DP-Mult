@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline CIFAR-10 image reconstruction evaluation (Section 6.4, Figure 5).
+"""Offline CIFAR-10 image reconstruction evaluation (Section 6.4, Figure 6).
 
 Evaluates fixed dense DP-Mult releases at epsilon = 1000 (eps_chi = 7.9) over
 2,000 CIFAR-10 test images across 3 seeds:
@@ -33,7 +33,7 @@ TEST_N = 2000
 
 
 def save_grid(path, original, target, recovered):
-    """Render the eight fixed seed-zero examples used for the Figure 5 strips."""
+    """Render the eight fixed seed-zero examples used for the Figure 6 strips."""
     import matplotlib
 
     matplotlib.use("Agg")

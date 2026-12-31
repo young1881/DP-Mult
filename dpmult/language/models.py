@@ -1,4 +1,4 @@
-"""Text classifier backends for the six ESORICS paper language settings.
+"""Text classifier backends for the eight paper language settings.
 
 Supported tasks (Section 6.1 and Appendix B):
 
@@ -7,10 +7,12 @@ Supported tasks (Section 6.1 and Appendix B):
     ag_cnn12     AG News, 12x128 frozen BERT-Tiny window  (p = 1,536), TextCNN (widths 3,4,5)
     ag_dan       AG News, full-document BERT-base average (p =   768), 2x256 DAN
     imdb_tiny24  IMDb,    24x128 frozen BERT-Tiny window  (p = 3,072), BERT-Tiny encoder
+    imdb_mini24  IMDb,    24x256 frozen BERT-Mini window  (p = 6,144), BERT-Mini encoder
+    imdb_cnn24   IMDb,    24x128 frozen BERT-Tiny window  (p = 3,072), TextCNN (widths 3,4,5)
     imdb_dan     IMDb,    full-document BERT-base average (p =   768), 2x256 DAN
 
-Each backend receives a sphere-projected release y (radius s = 1) and applies
-an internal sqrt(p) input scale before the downstream network layers.
+Each backend receives a unit-sphere release y and rescales coordinates to unit
+root mean square (multiplied by sqrt(p)) before the downstream network layers.
 """
 
 from __future__ import annotations
@@ -44,14 +46,16 @@ class TextTaskSpec:
             "ag_mini12": "mini",
             "ag_dan": "agfull",
             "imdb_tiny24": "imdb24",
+            "imdb_mini24": "imdbmini24",
+            "imdb_cnn24": "imdbcnn24",
             "imdb_dan": "imdbfull",
         }[self.name]
 
     @property
     def split_name(self) -> str:
-        return (
-            "ag12" if self.dataset == "ag_news" and self.frontend == "window" else self.archive_name
-        )
+        if self.frontend == "window":
+            return "ag12" if self.dataset == "ag_news" else "imdb24"
+        return self.archive_name
 
     @property
     def revision(self) -> str:
@@ -121,6 +125,28 @@ TEXT_TASKS: dict[str, TextTaskSpec] = {
         hidden_dim=128,
         num_classes=2,
         default_lr=2e-5,
+    ),
+    "imdb_mini24": TextTaskSpec(
+        name="imdb_mini24",
+        dataset="imdb",
+        frontend="window",
+        architecture="mini",
+        embedding_model="google/bert_uncased_L-4_H-256_A-4",
+        seq_len=24,
+        hidden_dim=256,
+        num_classes=2,
+        default_lr=2e-5,
+    ),
+    "imdb_cnn24": TextTaskSpec(
+        name="imdb_cnn24",
+        dataset="imdb",
+        frontend="window",
+        architecture="textcnn",
+        embedding_model="google/bert_uncased_L-2_H-128_A-2",
+        seq_len=24,
+        hidden_dim=128,
+        num_classes=2,
+        default_lr=1e-3,
     ),
     "imdb_dan": TextTaskSpec(
         name="imdb_dan",

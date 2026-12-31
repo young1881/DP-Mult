@@ -5,6 +5,8 @@ References:
   Privacy: Analytical Calibration and Optimal Denoising", ICML (Algorithm 1).
 - Chatzikokolakis et al. (2013), metric-style unit-distance budget convention
   eps_chi = eps / (2 * s), where Delta_2 = 2 * s is the sphere diameter.
+- Wang et al. (2019), piecewise mechanism for bounded coordinates (ICDE),
+  composed across p coordinates for the DL-LDP baseline (Peng et al., 2026).
 
 For a fixed dense multiplicative perturbation W = I_p + C with i.i.d. entries
 C_{k,j} ~ N(0, sigma^2) acting on rows projected to radius s (||x||_2 = s),
@@ -18,7 +20,10 @@ from __future__ import annotations
 
 import math
 
-from scipy.stats import norm
+import numpy as np
+from scipy.optimize import brentq
+from scipy.special import expit
+from scipy.stats import binom, norm
 
 
 def analytic_gaussian_sigma(
@@ -121,6 +126,70 @@ def dpmult_sigma(
         l2_sensitivity=2.0 * float(radius_s) * float(theta),
     )
     return sigma_add / float(radius_s)
+
+
+def laplace_l1_scale(epsilon: float, input_dim: int, radius_s: float = 1.0) -> float:
+    """Return whole-vector pure-epsilon Laplace scale b = 2 * sqrt(p) * s / epsilon."""
+    if epsilon <= 0:
+        raise ValueError("epsilon must be > 0")
+    if input_dim <= 0:
+        raise ValueError("input_dim must be > 0")
+    if radius_s <= 0:
+        raise ValueError("radius_s must be > 0")
+    l1_sensitivity = 2.0 * math.sqrt(float(input_dim)) * float(radius_s)
+    return l1_sensitivity / float(epsilon)
+
+
+def dlldp_composed_delta(input_dim: int, epsilon: float, alpha: float) -> float:
+    """Return the exact p-fold binomial composition delta bound for alpha-LDP coordinates."""
+    if input_dim <= 0:
+        raise ValueError("input_dim must be > 0")
+    if epsilon <= 0:
+        raise ValueError("epsilon must be > 0")
+    if alpha <= 0:
+        raise ValueError("alpha must be > 0")
+    k = np.arange(input_dim + 1)
+    losses = (2 * k - input_dim) * float(alpha) - float(epsilon)
+    tail = losses > 0
+    if not np.any(tail):
+        return 0.0
+    probs = binom.pmf(k[tail], input_dim, float(expit(alpha)))
+    return float(probs @ (-np.expm1(-losses[tail])))
+
+
+def dlldp_piecewise_alpha(
+    epsilon: float,
+    delta: float,
+    input_dim: int,
+    *,
+    safety_factor: float = 0.9999,
+) -> float:
+    """Solve per-coordinate piecewise budget alpha so p-fold composition satisfies (eps, delta)."""
+    if epsilon <= 0:
+        raise ValueError("epsilon must be > 0")
+    if not (0 < delta < 1):
+        raise ValueError("delta must be in (0, 1)")
+    if input_dim <= 0:
+        raise ValueError("input_dim must be > 0")
+    target = float(delta) * float(safety_factor)
+    lo = float(epsilon) / float(input_dim)
+    hi = max(10.0, lo + 1.0)
+    while dlldp_composed_delta(input_dim, epsilon, hi) < float(delta):
+        hi *= 2.0
+        if hi > 1e12:
+            raise RuntimeError("DL-LDP composition calibration did not converge")
+    alpha = float(
+        brentq(
+            lambda a: dlldp_composed_delta(input_dim, epsilon, a) - target,
+            lo,
+            hi,
+            xtol=1e-14,
+        )
+    )
+    cert = dlldp_composed_delta(input_dim, epsilon, alpha)
+    if cert > float(delta):
+        raise RuntimeError(f"Calibrated DL-LDP delta {cert} exceeds target {delta}")
+    return alpha
 
 
 def epsilon_to_epsilon_chi(epsilon: float, radius_s: float) -> float:

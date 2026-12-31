@@ -3,10 +3,11 @@
 
 Covers:
 - Main grid: 3 datasets (CIFAR-10, CIFAR-100, EuroSAT) x 2 models (ResNet-18,
-  ViT-B/16) x 6 budgets (epsilon in {100, 500, 1000, 2000, 3000, 5000}) x
-  2 perturbed methods (Add-Gauss, DP-Mult) x 3 seeds + Clean baselines.
+  ViT-B/16) x 6 shared budgets (epsilon in {100, 500, 1000, 2000, 3000, 5000})
+  x 4 perturbed methods (Add-Gauss, Laplace, DL-LDP, DP-Mult) x 3 seeds + Clean.
 - Fixed-view control: CIFAR-10 / ResNet-18 without random crops or flips
-  (augment=none) at epsilon in {1000, 5000} x 3 seeds + Clean baseline.
+  (augment=none) at epsilon in {1000, 5000} for Add-Gauss and DP-Mult x 3 seeds
+  + Clean baseline.
 
 Use ``--dry-run`` to inspect the exact run list without GPU or dataset downloads.
 """
@@ -26,6 +27,7 @@ if str(ROOT) not in sys.path:
 VISION_DATASETS = ("cifar10", "cifar100", "eurosat")
 VISION_MODELS = ("resnet18", "vit_b16")
 VISION_EPSILONS = (100, 500, 1000, 2000, 3000, 5000)
+PERTURBED_METHODS = ("Add-Gauss", "Laplace", "DL-LDP", "DP-Mult")
 NOAUG_EPSILONS = (1000, 5000)
 SEEDS = (0, 1, 2)
 
@@ -52,7 +54,7 @@ def build_vision_grid(*, include_noaug: bool = True) -> list[dict[str, Any]]:
                     }
                 )
                 for eps in VISION_EPSILONS:
-                    for method in ("Add-Gauss", "DP-Mult"):
+                    for method in PERTURBED_METHODS:
                         jobs.append(
                             {
                                 "group": "main",
@@ -115,9 +117,8 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps({"total_runs": len(jobs), "jobs": jobs}, indent=2))
         return
 
-    from dpmult.vision.loop import run_experiment
-
     from dpmult.utils import is_complete
+    from dpmult.vision.loop import run_experiment
 
     for idx, job in enumerate(jobs, start=1):
         sub_dir = args.out_dir / job["group"]

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dpmult"
-version = "3.0.0"
+version = "3.1.0"
 description = "DP-Mult: Differentially Private Outsourced Neural Network Training via Multiplicative Perturbation"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"

@@ -1,4 +1,4 @@
-"""Vision training loop for Clean, Add-Gauss, and fixed dense DP-Mult.
+"""Vision training loop for Clean, Add-Gauss, Laplace, DL-LDP, and fixed dense DP-Mult.
 
 Pipeline:
     image -> channel normalization -> flatten -> L2 sphere projection (radius s)
@@ -30,7 +30,6 @@ from dpmult import privacy
 from dpmult.cache import DiskCache
 from dpmult.metrics import AverageMeter, accuracy, matrix_metrics, relative_distortion
 from dpmult.obfuscators import (
-    AddGaussObfuscator,
     build_obfuscator,
     canonicalize_method_name,
 )
@@ -258,8 +257,9 @@ def calibrate_sigma(
     epsilon: float | None,
     delta: float,
     radius_s: float,
+    input_dim: int = 3072,
 ) -> tuple[float, float | None, float | None]:
-    """Return ``(effective_sigma, l2_sensitivity, epsilon_chi)``."""
+    """Return ``(mechanism_param, l2_sensitivity, epsilon_chi)``."""
     if method == "Clean":
         return 0.0, None, None
     if epsilon is None:
@@ -267,12 +267,16 @@ def calibrate_sigma(
     l2_sens = 2.0 * float(radius_s)
     eps_chi = privacy.epsilon_to_epsilon_chi(epsilon, radius_s)
     if method == "Add-Gauss":
-        sigma = privacy.analytic_gaussian_sigma(epsilon, delta, l2_sens)
+        param = privacy.analytic_gaussian_sigma(epsilon, delta, l2_sens)
+    elif method == "Laplace":
+        param = privacy.laplace_l1_scale(epsilon, input_dim=input_dim, radius_s=radius_s)
+    elif method == "DL-LDP":
+        param = privacy.dlldp_piecewise_alpha(epsilon, delta, input_dim=input_dim)
     elif method == "DP-Mult":
-        sigma = privacy.dpmult_sigma(epsilon, delta, radius_s=radius_s)
+        param = privacy.dpmult_sigma(epsilon, delta, radius_s=radius_s)
     else:
         raise ValueError(f"Unsupported method: {method}")
-    return float(sigma), l2_sens, eps_chi
+    return float(param), l2_sens, eps_chi
 
 
 def build_optimizer(args: argparse.Namespace, model: ObfuscatedClassifier) -> torch.optim.Optimizer:
@@ -461,6 +465,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
         epsilon=args.epsilon,
         delta=float(args.delta),
         radius_s=radius_s,
+        input_dim=spec.input_dim,
     )
 
     classifier = build_model(
@@ -492,7 +497,7 @@ def run_experiment(config: argparse.Namespace | dict[str, Any]) -> dict[str, Any
     use_release_cache = (
         bool(args.cache_releases)
         and resolved_augment == "none"
-        and not isinstance(model.obfuscator, AddGaussObfuscator)
+        and not model.obfuscator.resamples_each_forward
     )
     if use_release_cache:
         active_train_loader = build_cached_release_loader(

@@ -3,10 +3,15 @@
 
 Checks:
 - Exact single-record calibration identity eps_chi == epsilon / (2 * radius)
-- Complete 3-seed coverage across all 52 classification settings (156 pairs)
-- Headline counts: 50/52 positive mean gains, 54/54 ResNet-18 wins, 151/156 per-seed wins
+- Complete 3-seed coverage across all 84 shared-range settings (252 paired runs):
+  6 vision + 8 padding-free text configurations across 6 shared budgets and
+  4 perturbed mechanisms (Add-Gauss, Laplace, DL-LDP, DP-Mult) + Clean
+- Headline counts: 82/84 settings beating all 3 resampled baselines (34/36 vision,
+  48/48 text, 70/70 five strongest budgets), 246/252 per-seed wins, 54/54
+  ResNet-18 wins, 79/4/1 strongest resampled baseline breakdown, DAN within
+  1 pp of Clean across all 12 settings, and AG News Tiny-12 grand mean +9.89 pp
 - CIFAR-10 no-augmentation fixed-view control
-- Offline CIFAR-10 image reconstruction and AG News 12-token text recovery summaries
+- Offline CIFAR-10 image reconstruction and 4-budget AG News text recovery
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = ROOT / "results_paper"
+SHARED_EPSILONS = (100, 500, 1000, 2000, 3000, 5000)
+TEXT_RECOVERY_EPSILONS = (100, 500, 1000, 5000)
 
 
 def check(condition, label):
@@ -48,26 +55,29 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
     trec = pd.read_csv(data_dir / "text_recovery.csv")
 
     seeds = range(3)
-    vision = {
-        f"{dataset}_{model}": (100, 500, 1000, 2000, 3000, 5000)
+    vision_tasks = [
+        f"{dataset}_{model}"
         for dataset, model in product(("cifar10", "cifar100", "eurosat"), ("resnet18", "vit_b16"))
-    }
-    schedule = {
-        **vision,
-        "ag12": (100, 500, 1000, 5000, 10000, 15000),
-        **dict.fromkeys(("mini", "cnn", "agfull", "imdb24", "imdbfull"), (1000, 15000)),
-    }
-    expected = {
-        (task, eps, seed)
-        for task, budgets in schedule.items()
-        for eps, seed in product(budgets, seeds)
-    }
+    ]
+    text_tasks = [
+        "ag12",
+        "mini",
+        "cnn",
+        "agfull",
+        "imdb24",
+        "imdbmini24",
+        "imdbcnn24",
+        "imdbfull",
+    ]
+    all_tasks = vision_tasks + text_tasks
+    expected = set(product(all_tasks, SHARED_EPSILONS, seeds))
     keys = ["task", "epsilon", "seed"]
     grid(runs, keys, expected, "classification")
     grid(audit, keys, expected, "calibration")
     check(runs.groupby(["task", "seed"]).clean.nunique().eq(1).all(), "Clean baseline drift")
+    score_cols = ["clean", "add", "laplace_l1", "dlldp_adapt", "fixed"]
     check(
-        runs[["clean", "add", "fixed"]].apply(lambda x: x.between(0, 100)).all().all(),
+        runs[score_cols].apply(lambda x: x.between(0, 100)).all().all(),
         "Classification scores outside [0,100]",
     )
     lhs = runs.set_index(keys).sort_index()
@@ -77,15 +87,69 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
     check((audit.s > 0).all(), "Nonpositive radius")
     close(2 * audit.s, audit.diameter, "diameter")
     close(audit.epsilon / audit.diameter, audit.epsilon_chi, "calibration budget")
-    close(audit.epsilon_chi.round(2), audit.display, "display budget")
+
+    text_runs = runs[runs.modality == "text"]
+    close(text_runs.radius, np.sqrt(text_runs.p), "text model-input radius")
+    close(
+        text_runs.epsilon_chi,
+        text_runs.release_epsilon_chi / np.sqrt(text_runs.p),
+        "text epsilon_chi scale",
+    )
 
     runs["gain"] = runs["fixed"] - runs["add"]
     groups = runs.groupby(["task", "epsilon"])
-    positive_settings = int((groups["gain"].mean() > 0).sum())
-    positive_pairs = int((runs["gain"] > 0).sum())
+    agg = groups.agg(
+        modality=("modality", "first"),
+        epsilon_chi=("epsilon_chi", "mean"),
+        clean=("clean", "mean"),
+        add=("add", "mean"),
+        lap=("laplace_l1", "mean"),
+        dl=("dlldp_adapt", "mean"),
+        fix=("fixed", "mean"),
+        gain_mean=("gain", "mean"),
+        gain_std=("gain", "std"),
+    ).reset_index()
+    agg["best_base"] = agg[["add", "lap", "dl"]].max(axis=1)
+    agg["leads_all3"] = agg["fix"] > agg["best_base"]
+    agg["strongest_base"] = agg[["add", "lap", "dl"]].idxmax(axis=1)
+
+    leads_all = int(agg["leads_all3"].sum())
+    leads_vision = int(agg[agg["modality"] == "vision"]["leads_all3"].sum())
+    leads_text = int(agg[agg["modality"] == "text"]["leads_all3"].sum())
+    leads_strong5 = int(agg[agg["epsilon"] < 5000]["leads_all3"].sum())
+    seed_beats_all3 = int(
+        (
+            (runs["fixed"] > runs["add"])
+            & (runs["fixed"] > runs["laplace_l1"])
+            & (runs["fixed"] > runs["dlldp_adapt"])
+        ).sum()
+    )
     resnet_runs = runs[runs["task"].str.endswith("resnet18")]
-    resnet_wins = int((resnet_runs["gain"] > 0).sum())
-    check((positive_settings, positive_pairs, resnet_wins) == (50, 151, 54), "Paired win counts")
+    resnet_wins = int(
+        (
+            (resnet_runs["fixed"] > resnet_runs["add"])
+            & (resnet_runs["fixed"] > resnet_runs["laplace_l1"])
+            & (resnet_runs["fixed"] > resnet_runs["dlldp_adapt"])
+        ).sum()
+    )
+    check(
+        (leads_all, leads_vision, leads_text, leads_strong5, seed_beats_all3, resnet_wins)
+        == (82, 34, 48, 70, 246, 54),
+        "Headline win counts",
+    )
+    check(
+        (
+            int((agg["strongest_base"] == "add").sum()),
+            int((agg["strongest_base"] == "lap").sum()),
+            int((agg["strongest_base"] == "dl").sum()),
+        )
+        == (79, 4, 1),
+        "Strongest resampled baseline counts",
+    )
+    dan_agg = agg[agg["task"].isin(["agfull", "imdbfull"])]
+    check(len(dan_agg) == 12 and (dan_agg["clean"] - dan_agg["fix"] < 1.0).all(), "DAN < 1 pp")
+    ag12_mean_gain = float(runs[runs["task"] == "ag12"]["gain"].mean())
+    check(abs(round(ag12_mean_gain, 2) - 9.89) < 1e-12, "AG News Tiny-12 six-budget gain mean")
 
     methods = ("static_mult", "add_gauss", "no_noise")
     epochs = {"CIFAR-10": 150, "EuroSAT": 150, "AG News": 6}
@@ -100,6 +164,7 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
         "learning",
     )
     check(learning.score.between(0, 100).all(), "Learning scores outside [0,100]")
+
     grid(
         noaug,
         ["task", "epsilon", "seed", "method"],
@@ -130,7 +195,8 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
         [94.67, 10.48, 10.63, 10.40, 17.18, 22.48, 47.02, 94.10],
         "recognition accuracy",
     )
-    protocols = [(e, "direct", 0, 0, 0) for e in schedule["ag12"]]
+
+    protocols = [(e, "direct", 0, 0, 0) for e in TEXT_RECOVERY_EPSILONS]
     protocols += [(1000, "white_full", 4096, 0, 0), (1000, "ot_full", 4096, 4096, 0)]
     protocols += [(1000, "ridge", 0, 0, k) for k in (32, 128, 512, 1024)]
     grid(
@@ -139,7 +205,8 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
         {(*p, s) for p, s in product(protocols, seeds)},
         "text recovery",
     )
-    close(trec.epsilon / 2, trec.epsilon_chi, "text budget")
+    check(trec.text_p.eq(1536).all(), "text recovery dimension")
+    close(trec.epsilon / (2 * np.sqrt(trec.text_p)), trec.epsilon_chi, "text recovery budget")
     check(
         trec.records.eq(7590).all()
         and trec.complete.between(0, 7590).all()
@@ -148,9 +215,9 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
     )
     exact = (100 * trec.complete / trec.records).groupby([trec.epsilon, trec.method, trec.paired_n])
     mid = exact.mean().loc[1000]
-    close(mid.round(2), [0.62, 3.79, 0, 0, 13.11, 99.86, 1.03], "Table 2 means")
-    close(exact.std().loc[1000].round(2), [0.29, 0.19, 0, 0, 0.29, 0.03, 0.01], "Table 2 std")
-    close(exact.mean().loc[5000].round(2), [99.54], "direct recovery at 2500")
+    close(mid.round(2), [0.62, 3.79, 0, 0, 13.11, 99.86, 1.03], "Table 1 means")
+    close(exact.std().loc[1000].round(2), [0.29, 0.19, 0, 0, 0.29, 0.03, 0.01], "Table 1 std")
+    close(exact.mean().loc[5000].round(2), [99.54], "direct recovery at 63.79")
 
     if out_csv is not None:
         summary = (
@@ -158,11 +225,11 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
                 epsilon_chi=("epsilon_chi", "mean"),
                 clean_mean=("clean", "mean"),
                 add_mean=("add", "mean"),
-                add_std=("add", "std"),
+                laplace_mean=("laplace_l1", "mean"),
+                dlldp_mean=("dlldp_adapt", "mean"),
                 dpmult_mean=("fixed", "mean"),
-                dpmult_std=("fixed", "std"),
-                gain_mean=("gain", "mean"),
-                gain_std=("gain", "std"),
+                gain_vs_add_mean=("gain", "mean"),
+                gain_vs_add_std=("gain", "std"),
             )
             .reset_index()
             .sort_values(["task", "epsilon"])
@@ -173,8 +240,11 @@ def verify_all(data_dir: Path = DEFAULT_DATA_DIR, out_csv: Path | None = None) -
     return {
         "settings": len(groups),
         "paired_runs": len(runs),
-        "positive_settings": positive_settings,
-        "positive_pairs": positive_pairs,
+        "leads_all": leads_all,
+        "leads_vision": leads_vision,
+        "leads_text": leads_text,
+        "leads_strong5": leads_strong5,
+        "seed_beats_all3": seed_beats_all3,
         "resnet18_wins": resnet_wins,
         "vision_recovery_rows": len(vrec),
         "text_recovery_rows": len(trec),
@@ -189,9 +259,11 @@ def main(argv: list[str] | None = None) -> None:
     stats = verify_all(data_dir=args.data_dir, out_csv=args.out)
     print(
         f"Validated {stats['settings']} three-seed settings ({stats['paired_runs']} paired runs): "
-        f"{stats['positive_settings']}/{stats['settings']} positive mean gains, "
+        f"{stats['leads_all']}/{stats['settings']} beating all 3 baselines "
+        f"({stats['leads_vision']}/36 vision, {stats['leads_text']}/48 text, "
+        f"{stats['leads_strong5']}/70 five strongest), "
         f"{stats['resnet18_wins']}/54 ResNet-18 wins, "
-        f"{stats['positive_pairs']}/{stats['paired_runs']} per-seed wins."
+        f"{stats['seed_beats_all3']}/{stats['paired_runs']} per-seed wins."
     )
     if args.out is not None:
         print(f"Wrote summary table to {args.out}")

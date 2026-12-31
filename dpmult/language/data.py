@@ -1,7 +1,7 @@
 """Deterministic, no-padding text front ends for AG News and IMDb.
 
 Matches Section 6.1 and Appendix B of the paper:
-- Window front end (Tiny-12, Mini-12, CNN-12, Tiny-24): tokenize without special
+- Window front end (Tiny-12, Mini-12, CNN-12, Tiny-24, Mini-24, CNN-24): tokenize without special
   tokens, drop records shorter than T tokens or containing forbidden IDs
   {0, 100, 101, 102, 103}, deduplicate training windows, remove training windows
   that match any test window or have conflicting labels, reserve 4,096 public

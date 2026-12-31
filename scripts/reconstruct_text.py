@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""Offline AG News Tiny-12 exact 12-token reconstruction (Section 6.4, Table 2).
+"""Offline AG News Tiny-12 exact 12-token reconstruction (Section 6.4, Table 1).
 
 Evaluates exact full-window recovery (all 12 WordPiece tokens in exact order)
 across 7,590 distinct AG News test windows and 3 seeds:
-- Direct cosine decoding across epsilon in {100, 500, 1000, 5000, 10000, 15000}
-  (eps_chi in {50, 250, 500, 2500, 5000, 7500})
-- Covariance-shrunk whitening (10%, n=4,096) at eps_chi = 500
-- Unpaired 1,536-dim Gaussian OT (4,096 releases & 4,096 public windows) at eps_chi = 500
-- Known-pair ridge regression (k in {32, 128, 512, 1024}) at eps_chi = 500
+- Direct cosine decoding across the four tested shared-range budgets:
+  epsilon in {100, 500, 1000, 5000} (eps_chi in {1.28, 6.38, 12.76, 63.79})
+- Covariance-shrunk whitening (10%, n=4,096) at eps_chi = 12.76
+- Unpaired 1,536-dim Gaussian OT (4,096 releases & 4,096 public windows) at eps_chi = 12.76
+- Known-pair ridge regression (k in {32, 128, 512, 1024}) at eps_chi = 12.76
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SEEDS = (0, 1, 2)
-DIRECT_EPSILONS = (100, 500, 1000, 5000, 10000, 15000)
+DIRECT_EPSILONS = (100, 500, 1000, 5000)
 PAIRED_COUNTS = (32, 128, 512, 1024)
 UNPAIRED_N = 4096
 PUBLIC_N = 4096
@@ -64,6 +64,7 @@ def evaluate_text_recovery(
     public_x = splits.public_x.to(device)
     unpaired_x = splits.unpaired_x.to(device)
     paired_x = splits.paired_x[: max(PAIRED_COUNTS)].to(device)
+    model_radius = math.sqrt(float(spec.input_dim))
 
     emb = (
         BertModel.from_pretrained(
@@ -81,12 +82,14 @@ def evaluate_text_recovery(
             with torch.no_grad():
                 target_y = target_x @ w
 
+            eps_chi = eps / (2.0 * model_radius)
             top = decode_token_windows(target_y, emb, spec.seq_len, spec.hidden_dim)
             records.append(
                 {
                     "seed": seed,
                     "epsilon": eps,
-                    "epsilon_chi": eps / 2.0,
+                    "epsilon_chi": eps_chi,
+                    "release_epsilon_chi": eps / 2.0,
                     "method": "direct",
                     "paired_n": 0,
                     **score_token_windows(top, truth_ids),
@@ -107,7 +110,8 @@ def evaluate_text_recovery(
                 {
                     "seed": seed,
                     "epsilon": eps,
-                    "epsilon_chi": eps / 2.0,
+                    "epsilon_chi": eps_chi,
+                    "release_epsilon_chi": eps / 2.0,
                     "method": "white_full",
                     "paired_n": 0,
                     **score_token_windows(top, truth_ids),
@@ -121,7 +125,8 @@ def evaluate_text_recovery(
                 {
                     "seed": seed,
                     "epsilon": eps,
-                    "epsilon_chi": eps / 2.0,
+                    "epsilon_chi": eps_chi,
+                    "release_epsilon_chi": eps / 2.0,
                     "method": "ot_full",
                     "paired_n": 0,
                     **score_token_windows(top, truth_ids),
@@ -140,7 +145,8 @@ def evaluate_text_recovery(
                     {
                         "seed": seed,
                         "epsilon": eps,
-                        "epsilon_chi": eps / 2.0,
+                        "epsilon_chi": eps_chi,
+                        "release_epsilon_chi": eps / 2.0,
                         "method": "ridge",
                         "paired_n": k,
                         **score_token_windows(top, truth_ids),

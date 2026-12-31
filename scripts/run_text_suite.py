@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Reproducible launcher for all paper language experiments (Section 6.3).
 
-Covers all 16 three-seed text settings (48 paired runs + Clean baselines):
-- AG News / Tiny-12: epsilon in {100, 500, 1000, 5000, 10000, 15000}
-  (eps_chi in {50, 250, 500, 2500, 5000, 7500})
-- AG News / Mini-12, AG News / CNN-12, AG News / DAN, IMDb / Tiny-24,
-  IMDb / DAN: epsilon in {1000, 15000} (eps_chi in {500, 7500})
+Covers all 48 three-seed text settings (8 padding-free configurations x 6 shared
+calibration settings x 4 perturbed methods + Clean baselines = 600 runs):
+- AG News: Tiny-12, Mini-12, CNN-12, DAN
+- IMDb: Tiny-24, Mini-24, CNN-24, DAN
+- Shared budgets: epsilon in {100, 500, 1000, 2000, 3000, 5000}
 
 Use ``--dry-run`` to inspect the exact run plan without GPU or downloads.
 """
@@ -23,13 +23,19 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SEEDS = (0, 1, 2)
+SHARED_EPSILONS = (100, 500, 1000, 2000, 3000, 5000)
+PERTURBED_METHODS = ("Add-Gauss", "Laplace", "DL-LDP", "DP-Mult")
+TEXT_RECOVERY_EPSILONS = frozenset({100, 500, 1000, 5000})
+
 TEXT_SCHEDULE: dict[str, tuple[int, ...]] = {
-    "ag_tiny12": (100, 500, 1000, 5000, 10000, 15000),
-    "ag_mini12": (1000, 15000),
-    "ag_cnn12": (1000, 15000),
-    "ag_dan": (1000, 15000),
-    "imdb_tiny24": (1000, 15000),
-    "imdb_dan": (1000, 15000),
+    "ag_tiny12": SHARED_EPSILONS,
+    "ag_mini12": SHARED_EPSILONS,
+    "ag_cnn12": SHARED_EPSILONS,
+    "ag_dan": SHARED_EPSILONS,
+    "imdb_tiny24": SHARED_EPSILONS,
+    "imdb_mini24": SHARED_EPSILONS,
+    "imdb_cnn24": SHARED_EPSILONS,
+    "imdb_dan": SHARED_EPSILONS,
 }
 
 
@@ -47,14 +53,18 @@ def build_text_grid() -> list[dict[str, Any]]:
                 }
             )
             for eps in epsilons:
-                for method in ("Add-Gauss", "DP-Mult"):
+                for method in PERTURBED_METHODS:
                     jobs.append(
                         {
                             "task_name": task_name,
                             "method": method,
                             "epsilon": eps,
                             "seed": seed,
-                            "save_checkpoint": (task_name == "ag_tiny12" and method == "DP-Mult"),
+                            "save_checkpoint": (
+                                task_name == "ag_tiny12"
+                                and method == "DP-Mult"
+                                and eps in TEXT_RECOVERY_EPSILONS
+                            ),
                         }
                     )
     return jobs

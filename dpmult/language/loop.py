@@ -1,12 +1,13 @@
-"""Language training loop for Clean, Add-Gauss, and fixed dense DP-Mult.
+"""Language training loop for Clean, Add-Gauss, Laplace, DL-LDP, and fixed dense DP-Mult.
 
 Matches Section 6.1 and Appendix B of the paper:
 - 6 epochs, AdamW, batch size 32, 10% linear warmup + linear decay, gradient
   clipping at 1.0, LR 2e-5 for Transformers (BERT-Tiny / BERT-Mini) and 1e-3
   for TextCNN and DAN.
 - Under deterministic text front ends, Clean and DP-Mult compute and cache one
-  release per record (Algorithm 1), while Add-Gauss draws fresh independent
-  Gaussian noise on every forward pass.
+  release per record (Algorithm 1), while Add-Gauss, Laplace, and DL-LDP draw
+  fresh independent noise on every forward pass (with training-time input
+  dropout p = 0.5 for DL-LDP).
 """
 
 from __future__ import annotations
@@ -24,7 +25,11 @@ import torch.nn.functional as F
 from dpmult import privacy
 from dpmult.language.data import PreparedTextSplits, prepare_text_splits
 from dpmult.language.models import build_text_backend, get_text_task
-from dpmult.obfuscators import AddGaussObfuscator, build_obfuscator, canonicalize_method_name
+from dpmult.obfuscators import (
+    DLLDPObfuscator,
+    build_obfuscator,
+    canonicalize_method_name,
+)
 from dpmult.utils import ensure_dir, make_run_name, save_json, set_seed
 
 LANGUAGE_DEFAULTS: dict[str, Any] = {
@@ -80,11 +85,12 @@ def evaluate_split(
     generator: torch.Generator | None = None,
 ) -> dict[str, float]:
     model.eval()
+    obfuscator.eval()
     logits_list: list[torch.Tensor] = []
     for start in range(0, len(x), batch_size):
         if cached_y is not None:
             rel = cached_y[start : start + batch_size]
-        elif isinstance(obfuscator, AddGaussObfuscator):
+        elif obfuscator.resamples_each_forward:
             rel = obfuscator(x[start : start + batch_size], generator=generator)
         else:
             rel = obfuscator(x[start : start + batch_size])
@@ -115,21 +121,28 @@ def run_language_experiment(
         torch.backends.cudnn.allow_tf32 = False
 
     radius_s = float(args.radius_s)
+    model_input_radius = math.sqrt(float(spec.input_dim)) * radius_s
     if args.method == "Clean":
-        effective_sigma, l2_sens, eps_chi = 0.0, None, None
+        effective_sigma, l2_sens, eps_chi, release_eps_chi = 0.0, None, None, None
     else:
         if args.epsilon is None:
             raise ValueError(f"Method '{args.method}' requires --epsilon.")
+        eps_val = float(args.epsilon)
         l2_sens = 2.0 * radius_s
-        eps_chi = privacy.epsilon_to_epsilon_chi(float(args.epsilon), radius_s)
+        release_eps_chi = privacy.epsilon_to_epsilon_chi(eps_val, radius_s)
+        eps_chi = privacy.epsilon_to_epsilon_chi(eps_val, model_input_radius)
         if args.method == "Add-Gauss":
-            effective_sigma = privacy.analytic_gaussian_sigma(
-                float(args.epsilon), float(args.delta), l2_sens
+            effective_sigma = privacy.analytic_gaussian_sigma(eps_val, float(args.delta), l2_sens)
+        elif args.method == "Laplace":
+            effective_sigma = privacy.laplace_l1_scale(
+                eps_val, input_dim=spec.input_dim, radius_s=radius_s
+            )
+        elif args.method == "DL-LDP":
+            effective_sigma = privacy.dlldp_piecewise_alpha(
+                eps_val, float(args.delta), input_dim=spec.input_dim
             )
         else:
-            effective_sigma = privacy.dpmult_sigma(
-                float(args.epsilon), float(args.delta), radius_s=radius_s
-            )
+            effective_sigma = privacy.dpmult_sigma(eps_val, float(args.delta), radius_s=radius_s)
 
     if splits is None:
         splits = prepare_text_splits(
@@ -144,7 +157,7 @@ def run_language_experiment(
     test_x, test_y = splits.test_x.to(device), splits.test_y.to(device)
 
     task = spec.archive_name
-    frontend = "ag12" if task == "cnn" else task
+    frontend = {"cnn": "ag12", "imdbcnn24": "imdb24"}.get(task, task)
     network_task = "ag" if task.startswith("ag") else task
     torch.manual_seed(seed_for("network", spec.architecture, network_task, args.seed))
 
@@ -165,8 +178,9 @@ def run_language_experiment(
     ).to(device)
 
     # Algorithm 1: cache one release per record for Clean and fixed DP-Mult.
-    use_cache = not isinstance(obfuscator, AddGaussObfuscator)
+    use_cache = not obfuscator.resamples_each_forward
     if use_cache:
+        obfuscator.eval()
         with torch.no_grad():
             train_cache = torch.cat([obfuscator(b) for b in train_x.split(1024)], dim=0)
             val_cache = torch.cat([obfuscator(b) for b in val_x.split(1024)], dim=0)
@@ -186,6 +200,7 @@ def run_language_experiment(
     total_steps = steps_per_epoch * int(args.epochs)
 
     train_gen = stream("train")
+    dropout_gen = stream("input_dropout")
     eval_gen = stream("val")
 
     run_root = ensure_dir(args.out_dir)
@@ -207,6 +222,7 @@ def run_language_experiment(
 
     for epoch in range(1, int(args.epochs) + 1):
         model.train()
+        obfuscator.train()
         order = torch.randperm(
             len(train_x),
             generator=torch.Generator().manual_seed(
@@ -220,6 +236,10 @@ def run_language_experiment(
                 group["lr"] = base_lr * scale
             if train_cache is not None:
                 rel = train_cache[ix]
+            elif isinstance(obfuscator, DLLDPObfuscator):
+                rel = obfuscator(
+                    train_x[ix], generator=train_gen, dropout_generator=dropout_gen
+                )
             else:
                 rel = obfuscator(train_x[ix], generator=train_gen)
             loss = F.cross_entropy(model(rel), train_y[ix])
@@ -265,7 +285,9 @@ def run_language_experiment(
         "epsilon": args.epsilon,
         "delta": float(args.delta) if args.epsilon is not None else None,
         "epsilon_chi": eps_chi,
-        "radius_s": radius_s,
+        "release_epsilon_chi": release_eps_chi,
+        "radius_s": model_input_radius,
+        "release_radius_s": radius_s,
         "effective_sigma": effective_sigma,
         "best_epoch": best_epoch,
         "best_val_acc": best_val_acc,

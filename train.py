@@ -10,11 +10,11 @@ Examples:
     python train.py --dataset eurosat --model vit_b16 --method DP-Mult \
         --epsilon 1000 --delta 1e-5 --seed 0
 
-    # Language: AG News Tiny-12 no-padding window front end (eps_chi = 500)
+    # Language: AG News Tiny-12 no-padding window front end (eps_chi ~= 12.76)
     python train.py --text-task ag_tiny12 --method DP-Mult \
         --epsilon 1000 --delta 1e-5 --seed 0
 
-    # Language: IMDb full-document DAN
+    # Language: IMDb full-document DAN (eps_chi ~= 18.04)
     python train.py --text-task imdb_dan --method DP-Mult \
         --epsilon 1000 --delta 1e-5 --seed 0
 """
@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         type=canonicalize_method_name,
         choices=PAPER_METHODS,
-        help="Clean | Add-Gauss | DP-Mult",
+        help="Clean | Add-Gauss | Laplace | DL-LDP | DP-Mult",
     )
     common.add_argument("--epsilon", type=float, default=None, help="Diameter budget epsilon")
     common.add_argument("--delta", type=float, default=1e-5)

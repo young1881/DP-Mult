@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Regenerate the paper figures (Figs. 2-3) and LaTeX table rows (Tables 1-2).
+"""Regenerate the paper figures and LaTeX table rows from ``results_paper/``.
 
-Reads only the archived CSV files in ``results_paper/`` and writes:
-- ``vision_final.pdf``   (Figure 2: ResNet-18 and ViT-B/16 accuracy vs. eps_chi)
-- ``learning_final.pdf`` (Figure 3: learning curves and per-seed paired gains)
-- ``textrows.tex``       (Table 1: AG News and IMDb final test accuracy & gains)
-- ``recoveryrows.tex``   (Table 2: AG News Tiny-12 exact 12-token recovery)
+Writes:
+- ``vision_final.pdf``         (ResNet-18 & ViT-B/16 accuracy across 6 shared budgets)
+- ``learning_final.pdf``       (Learning curves and per-seed paired gains over Add-Gauss)
+- ``text_final.pdf``           (All 8 padding-free text configs across 6 shared budgets)
+- ``recoveryrows.tex``         (AG News Tiny-12 exact 12-token recovery at eps_chi = 12.76)
+- ``rep_comparison_rows.tex``  (14-configuration representative comparison table rows)
 
 Pass ``--readme-pngs`` to also save PNG previews under ``figures/``.
 """
@@ -28,18 +29,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 BLUE = "#124f96"
 ORANGE = "#be4b12"
+TEAL = "#008579"
+PURPLE = "#78509c"
 GREY = "#5d6773"
 EPS_LBL = r"$\varepsilon_\chi$"
 
 STYLES = {
     "main": dict(
-        color=BLUE, ls="-", marker="o", lw=1.65, ms=4.1, mec="white", mew=0.45, zorder=5
+        color=BLUE, ls="-", marker="o", lw=1.65, ms=4.0, mec="white", mew=0.45, zorder=5
     ),
     "add": dict(
-        color=ORANGE, ls=(0, (3.5, 2.2)), marker="^", lw=1.45, ms=5.2, mec="white", mew=0.45,
-        zorder=2,
+        color=ORANGE, ls=(0, (3.5, 2.2)), marker="^", lw=1.45, ms=4.8, mec="white", mew=0.45,
+        zorder=4,
     ),
-    "clean": dict(color=GREY, ls=(0, (1.2, 2.3)), marker=None, lw=1.25, zorder=1),
+    "lap": dict(
+        color=TEAL, ls=(0, (4, 1.8, 1.2, 1.8)), marker="s", lw=1.15, ms=3.5, mfc="white",
+        mec=TEAL, mew=0.9, zorder=3,
+    ),
+    "dl": dict(
+        color=PURPLE, ls=(0, (1.6, 1.8)), marker="D", lw=1.15, ms=3.3, mfc="white",
+        mec=PURPLE, mew=0.85, zorder=2,
+    ),
+    "clean": dict(color=GREY, ls=(0, (1.2, 2.3)), marker=None, lw=1.2, zorder=1),
 }
 
 
@@ -76,10 +87,10 @@ def configure_style() -> None:
 def _legend(fig, items, **kwargs) -> None:
     handles = [Line2D([], [], label=lab, **STYLES[k]) for k, lab in items]
     opts = dict(
-        fontsize=9.25,
-        handletextpad=0.45,
-        handlelength=2.1,
-        columnspacing=1.35,
+        fontsize=8.9,
+        handletextpad=0.42,
+        handlelength=2.0,
+        columnspacing=1.15,
         borderaxespad=0,
         borderpad=0.05,
     )
@@ -105,23 +116,34 @@ def _save(fig, out_dir: Path, name: str, png_path: Path | None = None) -> None:
 
 
 def plot_vision(runs: pd.DataFrame, out_dir: Path, png_path: Path | None = None) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(6.32, 3.54))
-    fig.subplots_adjust(left=0.111, right=0.985, bottom=0.148, top=0.814, wspace=0.13, hspace=0.17)
+    fig, axes = plt.subplots(2, 3, figsize=(6.32, 3.32))
+    fig.subplots_adjust(left=0.111, right=0.985, bottom=0.152, top=0.858, wspace=0.13, hspace=0.17)
     for i, model in enumerate(["resnet18", "vit_b16"]):
         for j, dataset in enumerate(["cifar10", "cifar100", "eurosat"]):
             ax = axes[i, j]
             d = runs[runs["task"] == f"{dataset}_{model}"].groupby("epsilon")
             assert len(d) == 6
-            for method, style in [("fixed", "main"), ("add", "add"), ("clean", "clean")]:
-                ax.errorbar(
-                    d["epsilon_chi"].mean(),
-                    d[method].mean(),
-                    yerr=d[method].std(),
-                    capsize=1.5,
-                    elinewidth=0.8,
-                    capthick=0.8,
-                    **STYLES[style],
-                )
+            xs = d["epsilon_chi"].mean()
+            for method, style, show_err in [
+                ("fixed", "main", True),
+                ("add", "add", True),
+                ("laplace_l1", "lap", False),
+                ("dlldp_adapt", "dl", False),
+                ("clean", "clean", False),
+            ]:
+                y = d[method].mean()
+                if show_err:
+                    ax.errorbar(
+                        xs,
+                        y,
+                        yerr=d[method].std(),
+                        capsize=1.5,
+                        elinewidth=0.75,
+                        capthick=0.75,
+                        **STYLES[style],
+                    )
+                else:
+                    ax.plot(xs, y, **STYLES[style])
             ax.set_xscale("log")
             ax.set_ylim(0, 104)
             ax.set_yticks([0, 25, 50, 75, 100])
@@ -133,7 +155,7 @@ def plot_vision(runs: pd.DataFrame, out_dir: Path, png_path: Path | None = None)
             if i == 0:
                 ax.set_title(
                     ["CIFAR-10", "CIFAR-100", "EuroSAT"][j],
-                    fontsize=10.6,
+                    fontsize=10.5,
                     weight="semibold",
                     pad=5,
                 )
@@ -141,13 +163,81 @@ def plot_vision(runs: pd.DataFrame, out_dir: Path, png_path: Path | None = None)
                 ax.set_ylabel(["ResNet-18", "ViT-B/16"][i] + "\nAccuracy (%)", fontsize=9.4)
     _legend(
         fig,
-        [("main", "DP-Mult"), ("add", "Add-Gauss"), ("clean", "Clean")],
+        [
+            ("main", "DP-Mult"),
+            ("add", "Add-Gauss"),
+            ("lap", "Laplace"),
+            ("dl", "DL-LDP"),
+            ("clean", "Clean"),
+        ],
         loc="upper center",
-        ncol=3,
-        bbox_to_anchor=(0.54, 0.99),
+        ncol=5,
+        bbox_to_anchor=(0.54, 0.992),
     )
     fig.text(0.55, 0.012, EPS_LBL, ha="center", va="bottom", fontsize=10)
     _save(fig, out_dir, "vision_final", png_path=png_path)
+
+
+def plot_text(runs: pd.DataFrame, out_dir: Path, png_path: Path | None = None) -> None:
+    fig, axes = plt.subplots(2, 4, figsize=(6.32, 3.30))
+    fig.subplots_adjust(left=0.108, right=0.988, bottom=0.155, top=0.855, wspace=0.14, hspace=0.30)
+    grid_tasks = [
+        [("ag12", "Tiny-12"), ("mini", "Mini-12"), ("cnn", "CNN-12"), ("agfull", "DAN")],
+        [("imdb24", "Tiny-24"), ("imdbmini24", "Mini-24"), ("imdbcnn24", "CNN-24"),
+         ("imdbfull", "DAN")],
+    ]
+    for i, row_specs in enumerate(grid_tasks):
+        for j, (task_id, title) in enumerate(row_specs):
+            ax = axes[i, j]
+            d = runs[runs["task"] == task_id].groupby("epsilon")
+            assert len(d) == 6
+            xs = d["epsilon_chi"].mean()
+            for method, style, show_err in [
+                ("fixed", "main", True),
+                ("add", "add", True),
+                ("laplace_l1", "lap", False),
+                ("dlldp_adapt", "dl", False),
+                ("clean", "clean", False),
+            ]:
+                y = d[method].mean()
+                if show_err:
+                    ax.errorbar(
+                        xs,
+                        y,
+                        yerr=d[method].std(),
+                        capsize=1.35,
+                        elinewidth=0.72,
+                        capthick=0.72,
+                        **dict(STYLES[style], ms=3.3 if style == "main" else 3.9),
+                    )
+                else:
+                    ax.plot(xs, y, **dict(STYLES[style], ms=2.8))
+            ax.set_xscale("log")
+            ax.set_ylim(20 if i == 0 else 44, 96 if i == 0 else 89)
+            ax.set_yticks([25, 50, 75, 95] if i == 0 else [50, 65, 80])
+            ax.set_xlim(0.45, 115)
+            ax.set_xticks([1, 5, 20, 80], ["1", "5", "20", "80"])
+            ax.xaxis.set_minor_locator(NullLocator())
+            _grid(ax)
+            ax.tick_params(labelsize=8.0, labelleft=(j == 0), labelbottom=(i == 1))
+            ax.set_title(title, fontsize=9.5, weight="semibold", pad=3.8)
+            if j == 0:
+                ax.set_ylabel(["AG News", "IMDb"][i] + "\nAccuracy (%)", fontsize=9.1)
+    _legend(
+        fig,
+        [
+            ("main", "DP-Mult"),
+            ("add", "Add-Gauss"),
+            ("lap", "Laplace"),
+            ("dl", "DL-LDP"),
+            ("clean", "Clean"),
+        ],
+        loc="upper center",
+        ncol=5,
+        bbox_to_anchor=(0.54, 0.992),
+    )
+    fig.text(0.55, 0.014, EPS_LBL, ha="center", va="bottom", fontsize=10)
+    _save(fig, out_dir, "text_final", png_path=png_path)
 
 
 def plot_learning(
@@ -156,8 +246,8 @@ def plot_learning(
     out_dir: Path,
     png_path: Path | None = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(6.32, 3.66), gridspec_kw={"height_ratios": [1, 0.82]})
-    fig.subplots_adjust(top=0.825, bottom=0.182, left=0.096, right=0.987, hspace=0.56, wspace=0.27)
+    fig, axes = plt.subplots(2, 3, figsize=(6.32, 3.38), gridspec_kw={"height_ratios": [1, 0.82]})
+    fig.subplots_adjust(top=0.862, bottom=0.188, left=0.096, right=0.987, hspace=0.54, wspace=0.27)
     panels = [
         ("cifar10_resnet18", "CIFAR-10", "ResNet-18"),
         ("eurosat_resnet18", "EuroSAT", "ResNet-18"),
@@ -208,13 +298,10 @@ def plot_learning(
             )
         b.hlines(paired.mean(axis=1), x - 0.30, x + 0.30, color="#132c46", lw=1.5, zorder=2)
         b.set_xlim(-0.5, 5.5)
-        if lang:
-            lbls = [f"{v / 1000:g}k" if v >= 1000 else f"{int(round(v))}" for v in echi]
-        else:
-            lbls = [f"{v:.1f}" for v in echi]
+        lbls = [f"{v:.1f}" for v in echi]
         b.set_xticks(x, lbls)
-        b.tick_params(axis="x", labelsize=7.75, labelrotation=0)
-        b.set_ylim(-4, 30 if lang else 39)
+        b.tick_params(axis="x", labelsize=7.4 if lang else 7.75, labelrotation=0)
+        b.set_ylim(-4, 31 if lang else 39)
         b.set_yticks([0, 10, 20, 30])
         grand_mean = paired.to_numpy().mean()
         b.text(
@@ -238,40 +325,83 @@ def plot_learning(
         loc="upper center",
         ncol=3,
         bbox_to_anchor=(0.535, 0.998),
+        fontsize=9.25,
     )
     _save(fig, out_dir, "learning_final", png_path=png_path)
 
 
-def _pm(series: pd.Series) -> str:
+def _pm(series: pd.Series, *, signed: bool = False) -> str:
     assert len(series) == 3
-    return f"${series.mean():.2f}\\pm {series.std():.2f}$"
+    m, sd = series.mean(), series.std()
+    fmt = f"{m:+.2f}" if signed else f"{m:.2f}"
+    return f"${fmt}\\pm {sd:.2f}$"
+
+
+def _fmt_perturbed(vals: list[float]) -> list[str]:
+    best_i = int(np.argmax(vals))
+    return [rf"\textbf{{{v:.2f}}}" if i == best_i else f"{v:.2f}" for i, v in enumerate(vals)]
 
 
 def write_tables(runs: pd.DataFrame, trec: pd.DataFrame, out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     groups = runs.groupby(["task", "epsilon"])
-    text_rows = []
-    for task, label in [
-        ("ag12", "AG News / Tiny-12"),
-        ("mini", "AG News / Mini-12"),
-        ("cnn", "AG News / CNN-12"),
-        ("agfull", "AG News / DAN"),
-        ("imdb24", "IMDb / Tiny-24"),
-        ("imdbfull", "IMDb / DAN"),
-    ]:
-        r = groups.get_group((task, 1000))
-        hi = groups.get_group((task, 15000))
-        text_rows.append(
-            [label, f"{r['clean'].mean():.2f}", _pm(r["add"]), _pm(r["fixed"]), _pm(r["gain"]),
-             _pm(hi["gain"])]
-        )
-    (out_dir / "textrows.tex").write_text(
-        "".join(" & ".join(row) + " \\\\\n" for row in text_rows), encoding="utf-8"
-    )
+
+    rep_blocks = [
+        [
+            ("cifar10_resnet18", "CIFAR-10 / ResNet-18"),
+            ("cifar100_resnet18", "CIFAR-100 / ResNet-18"),
+            ("eurosat_resnet18", "EuroSAT / ResNet-18"),
+            ("cifar10_vit_b16", "CIFAR-10 / ViT-B/16"),
+            ("cifar100_vit_b16", "CIFAR-100 / ViT-B/16"),
+            ("eurosat_vit_b16", "EuroSAT / ViT-B/16"),
+        ],
+        [
+            ("ag12", "AG News / Tiny-12"),
+            ("mini", "AG News / Mini-12"),
+            ("cnn", "AG News / CNN-12"),
+            ("agfull", "AG News / DAN"),
+        ],
+        [
+            ("imdb24", "IMDb / Tiny-24"),
+            ("imdbmini24", "IMDb / Mini-24"),
+            ("imdbcnn24", "IMDb / CNN-24"),
+            ("imdbfull", "IMDb / DAN"),
+        ],
+    ]
+    rep_lines = []
+    for b_idx, items in enumerate(rep_blocks):
+        if b_idx > 0:
+            rep_lines.append(r"\midrule")
+        for task_id, label in items:
+            g = groups.get_group((task_id, 1000))
+            echi_s = (
+                f"{g['epsilon_chi'].mean():.1f}"
+                if g["modality"].iloc[0] == "vision"
+                else f"{g['epsilon_chi'].mean():.2f}"
+            )
+            pvals = [
+                g["add"].mean(),
+                g["laplace_l1"].mean(),
+                g["dlldp_adapt"].mean(),
+                g["fixed"].mean(),
+            ]
+            rep_lines.append(
+                " & ".join(
+                    [
+                        label,
+                        echi_s,
+                        f"{g['clean'].mean():.2f}",
+                        *_fmt_perturbed(pvals),
+                        _pm(g["gain"], signed=True),
+                    ]
+                )
+                + r" \\"
+            )
+    (out_dir / "rep_comparison_rows.tex").write_text("\n".join(rep_lines) + "\n", encoding="utf-8")
 
     trec = trec.copy()
     trec["exact"] = 100.0 * trec["complete"] / trec["records"]
-    rec_groups = trec[trec["epsilon_chi"] == 500].groupby(["method", "paired_n"])
+    rec_groups = trec[trec["epsilon"] == 1000].groupby(["method", "paired_n"])
     rec_rows = []
     for method, title in [
         ("direct", "Direct decoding"),
@@ -304,9 +434,11 @@ def main(argv: list[str] | None = None) -> None:
     trec = pd.read_csv(args.data_dir / "text_recovery.csv")
 
     png_vision = ROOT / "figures" / "vision_accuracy.png" if args.readme_pngs else None
+    png_text = ROOT / "figures" / "text_accuracy.png" if args.readme_pngs else None
     png_learn = ROOT / "figures" / "learning_and_gains.png" if args.readme_pngs else None
 
     plot_vision(runs, args.out_dir, png_path=png_vision)
+    plot_text(runs, args.out_dir, png_path=png_text)
     plot_learning(runs, history, args.out_dir, png_path=png_learn)
     write_tables(runs, trec, args.out_dir)
     print(f"Generated figures and LaTeX tables in {args.out_dir}")

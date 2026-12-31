@@ -1,6 +1,8 @@
-"""CPU unit tests for the no-padding text front ends, backends, and training loop."""
+"""CPU unit tests for the eight no-padding text front ends, backends, and training loop."""
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import torch
@@ -24,12 +26,16 @@ def test_text_task_registry_matches_paper():
         "ag_cnn12",
         "ag_dan",
         "imdb_tiny24",
+        "imdb_mini24",
+        "imdb_cnn24",
         "imdb_dan",
     }
     assert get_text_task("ag_tiny12").input_dim == 1536
     assert get_text_task("ag_mini12").input_dim == 3072
     assert get_text_task("ag_cnn12").input_dim == 1536
     assert get_text_task("imdb_tiny24").input_dim == 3072
+    assert get_text_task("imdb_mini24").input_dim == 6144
+    assert get_text_task("imdb_cnn24").input_dim == 3072
     assert get_text_task("ag_dan").input_dim == 768
     assert get_text_task("imdb_dan").input_dim == 768
 
@@ -72,14 +78,14 @@ def test_window_and_full_doc_encoders_and_backends():
     assert doc_x.shape == (2, 768)
     assert torch.allclose(doc_x.norm(dim=1), torch.ones(2), atol=1e-5)
 
-    for task_name in ("ag_cnn12", "ag_dan", "ag_tiny12"):
+    for task_name in ("ag_cnn12", "ag_dan", "ag_tiny12", "imdb_mini24", "imdb_cnn24"):
         spec = get_text_task(task_name)
         backend = build_text_backend(spec, pretrained=False)
         out = backend(torch.randn(4, spec.input_dim))
         assert out.shape == (4, spec.num_classes)
 
 
-def test_language_loop_smoke_cached_and_additive(tmp_path):
+def test_language_loop_smoke_all_mechanisms(tmp_path):
     spec = get_text_task("ag_dan")
     torch.manual_seed(0)
     splits = PreparedTextSplits(
@@ -90,6 +96,8 @@ def test_language_loop_smoke_cached_and_additive(tmp_path):
         test_x=project_rows_l2(torch.randn(12, spec.input_dim), 1.0),
         test_y=torch.randint(0, spec.num_classes, (12,)),
     )
+    expected_eps_chi = 1000.0 / (2.0 * math.sqrt(spec.input_dim))
+
     res_fixed = run_language_experiment(
         {
             "task_name": "ag_dan",
@@ -105,19 +113,22 @@ def test_language_loop_smoke_cached_and_additive(tmp_path):
         pretrained_backend=False,
     )
     assert res_fixed["final_metrics"]["cached_releases"] is True
-    assert res_fixed["final_metrics"]["epsilon_chi"] == 500.0
+    assert math.isclose(res_fixed["final_metrics"]["epsilon_chi"], expected_eps_chi, rel_tol=1e-12)
+    assert res_fixed["final_metrics"]["release_epsilon_chi"] == 500.0
 
-    res_add = run_language_experiment(
-        {
-            "task_name": "ag_dan",
-            "method": "Add-Gauss",
-            "epsilon": 1000.0,
-            "epochs": 2,
-            "batch_size": 16,
-            "device": "cpu",
-            "out_dir": str(tmp_path),
-        },
-        splits=splits,
-        pretrained_backend=False,
-    )
-    assert res_add["final_metrics"]["cached_releases"] is False
+    for method in ("Add-Gauss", "Laplace", "DL-LDP"):
+        res = run_language_experiment(
+            {
+                "task_name": "ag_dan",
+                "method": method,
+                "epsilon": 1000.0,
+                "epochs": 2,
+                "batch_size": 16,
+                "device": "cpu",
+                "out_dir": str(tmp_path),
+            },
+            splits=splits,
+            pretrained_backend=False,
+        )
+        assert res["final_metrics"]["cached_releases"] is False
+        assert math.isclose(res["final_metrics"]["epsilon_chi"], expected_eps_chi, rel_tol=1e-12)

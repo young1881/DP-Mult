@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render qualitative dense DP-Mult image release examples (Figures 4 and 6).
+"""Render qualitative dense DP-Mult image release examples (Figure 4).
 
     python plotting/plot_noise_examples.py --datasets cifar10 cifar100 \
         --out-dir results/qualitative --data-root ./data

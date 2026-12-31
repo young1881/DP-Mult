@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import json
+import math
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,9 +21,11 @@ def test_verify_results_script(tmp_path):
         text=True,
         check=True,
     )
-    assert "Validated 52 three-seed settings (156 paired runs)" in proc.stdout
-    assert "50/52 positive mean gains" in proc.stdout
+    assert "Validated 84 three-seed settings (252 paired runs)" in proc.stdout
+    assert "82/84 beating all 3 baselines" in proc.stdout
+    assert "34/36 vision, 48/48 text, 70/70 five strongest" in proc.stdout
     assert "54/54 ResNet-18 wins" in proc.stdout
+    assert "246/252 per-seed wins" in proc.stdout
     assert summary.exists()
 
 
@@ -34,7 +39,13 @@ def test_make_paper_figures(tmp_path):
         ],
         check=True,
     )
-    for name in ("vision_final.pdf", "learning_final.pdf", "textrows.tex", "recoveryrows.tex"):
+    for name in (
+        "vision_final.pdf",
+        "text_final.pdf",
+        "learning_final.pdf",
+        "recoveryrows.tex",
+        "rep_comparison_rows.tex",
+    ):
         assert (tmp_path / name).stat().st_size > 0
 
 
@@ -45,7 +56,7 @@ def test_suite_and_recovery_dry_runs():
         text=True,
         check=True,
     )
-    assert json.loads(v.stdout)["total_runs"] == 249
+    assert json.loads(v.stdout)["total_runs"] == 465
 
     t = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "run_text_suite.py"), "--dry-run"],
@@ -53,7 +64,7 @@ def test_suite_and_recovery_dry_runs():
         text=True,
         check=True,
     )
-    assert json.loads(t.stdout)["total_runs"] == 114
+    assert json.loads(t.stdout)["total_runs"] == 600
 
     rv = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "reconstruct_vision.py"), "--check-grid"],
@@ -69,21 +80,27 @@ def test_suite_and_recovery_dry_runs():
         text=True,
         check=True,
     )
-    assert json.loads(rt.stdout)["paired_k"] == [32, 128, 512, 1024]
+    rt_payload = json.loads(rt.stdout)
+    assert rt_payload["direct_epsilons"] == [100, 500, 1000, 5000]
+    assert rt_payload["paired_k"] == [32, 128, 512, 1024]
 
 
 def test_classification_grid_matches_launchers():
-    import csv
     from dpmult.language.models import get_text_task
     from dpmult.vision.loop import PAPER_RADII
 
     with (ROOT / "results_paper/classification.csv").open() as f:
         rows = list(csv.DictReader(f))
     expected = {(r["task"], int(r["epsilon"]), int(r["seed"])) for r in rows}
+    assert len(expected) == 252
     for row in rows:
-        radii = PAPER_RADII.get(row["task"], (1.0,) * 3)
-        assert float(row["radius"]) == radii[int(row["seed"])]
-    for method in ("DP-Mult", "Add-Gauss"):
+        if row["modality"] == "vision":
+            radii = PAPER_RADII[row["task"]]
+            assert math.isclose(float(row["radius"]), radii[int(row["seed"])], rel_tol=1e-12)
+        else:
+            assert math.isclose(float(row["radius"]), math.sqrt(float(row["p"])), rel_tol=1e-12)
+
+    for method in ("DP-Mult", "Add-Gauss", "Laplace", "DL-LDP"):
         actual = []
         for kind in ("text", "vision"):
             cmd = [sys.executable, ROOT / f"scripts/run_{kind}_suite.py", "--dry-run"]
@@ -100,8 +117,6 @@ def test_classification_grid_matches_launchers():
 
 
 def test_verifier_rejects_duplicate_seed_under_optimization(tmp_path):
-    import shutil
-
     archive = tmp_path / "archive"
     shutil.copytree(ROOT / "results_paper", archive)
     path = archive / "vision_recovery.csv"
